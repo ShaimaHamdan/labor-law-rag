@@ -20,7 +20,7 @@ D = json.dumps(
         ]
     }
 )
-V = json.dumps({"supported": [True], "relevant": True, "complete": True})
+V = json.dumps({"supported": [True], "on_topic": [True], "complete": True})
 
 
 class V2Tests(unittest.TestCase):
@@ -73,11 +73,11 @@ class V2Tests(unittest.TestCase):
             ("unsupported_claim", V.replace("true", "false", 1)),
             (
                 "irrelevant",
-                json.dumps(dict(supported=[True], relevant=False, complete=True)),
+                json.dumps(dict(supported=[True], on_topic=[False], complete=True)),
             ),
             (
                 "incomplete",
-                json.dumps(dict(supported=[True], relevant=True, complete=False)),
+                json.dumps(dict(supported=[True], on_topic=[True], complete=False)),
             ),
             ("invalid_verdict", "{}"),
             ("verdict_count", V.replace("[true]", "[]")),
@@ -89,8 +89,9 @@ class V2Tests(unittest.TestCase):
                 self.assertEqual(
                     self.rag.compose(Q, self.rows, m), (INSUFFICIENT_ANSWER, [])
                 )
-                self.assertEqual(chat.call_count, 4)
-            self.assertEqual(m["outcome"], reason)
+                self.assertEqual(chat.call_count, 3)
+            self.assertEqual(m["attempts"][0]["outcome"], reason)
+            self.assertEqual(m["outcome"], "duplicate_retry")
 
     def test_no_forced_answer(self):
         m = {}
