@@ -10,9 +10,10 @@ import numpy as np
 from src.rag import RAG
 from src.llm import INSUFFICIENT_ANSWER
 from src.retriever import TITLES
-from src.embedding import OllamaEmbedding
+from src.ollama_client import pooled_client
 from src.data_loader import JsonlDataLoader
 from .baseline import Retriever as Original
+from .independent import audit_citations
 
 
 def cases():
@@ -62,7 +63,7 @@ def run_case(engine, mode, case, original=None, save_raw=False):
             q, 5, metrics=metrics, mode="bm25" if mode == "offline" else mode
         )
         if mode == "adaptive":
-            rows = engine.planner.select(
+            rows = engine.planner.prepare(
                 q, rows, metrics, allow_supplement=engine.settings.max_distance is None
             )
     ms = (perf_counter() - start) * 1000
@@ -137,6 +138,11 @@ def summarize(results):
             stats["mean_context_k"] = round(
                 float(np.mean([len(t["context_articles"]) for t in contexts])), 2
             )
+            stats["filtered_articles"] = sum(
+                len(t.get("planned_articles", t["context_articles"]))
+                - len(t["context_articles"])
+                for t in contexts
+            )
             original = sum(t["candidate_chars"] for t in contexts)
             stats["context_char_reduction"] = (
                 round(1 - sum(t["context_chars"] for t in contexts) / original, 4)
@@ -199,7 +205,15 @@ def summarize(results):
             stats["response_coverage"] = round(
                 sum(bool(x["found"]) for x in part) / len(part), 4
             )
-            stats["evaluation_source"] = "generator_self_review"
+            stats["deduplicated_claims"] = sum(
+                t.get("deduplicated", 0) for t in attempts
+            )
+            stats["recovered_claims"] = sum(t.get("recovered", 0) for t in attempts)
+            stats["evaluation_source"] = (
+                "independent_model"
+                if any(x["stages"].get("independent_review") for x in part)
+                else "generator_self_review" if attempts else "no_model_review"
+            )
             for key in ("faithfulness", "answer_relevancy"):
                 stats[key] = (
                     round(float(np.mean([t[key] for t in judged])), 4)
@@ -230,7 +244,7 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         original = Original(
             r.vector_store,
             JsonlDataLoader(s.metadata_file),
-            OllamaEmbedding(s.embedding_model, s.ollama_host),
+            engine.embedder,
             engine.llm,
             engine.llm,
             s.candidate_k,
@@ -240,6 +254,8 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         needed = {s.embedding_model}
         if mode in ("baseline", "answers"):
             needed.add(s.llm_model)
+        if mode == "answers" and s.review_model:
+            needed.add(s.review_model)
         try:
             loaded = {m.model for m in engine.llm.client.ps().models}
             startup["initial_state"] = (
@@ -259,15 +275,21 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         for case in (quick_cases() if quick else cases())
         if mode == "answers" or case[0] != "negative"
     ]
+    summary = summarize(results)
+    if mode == "answers" and "topic" in summary:
+        corpus = {row["article_number"]: row["text"] for row in r.rows}
+        summary["topic"]["citation_audit"] = audit_citations(results, corpus)["summary"]
     return dict(
-        version=4,
+        version=5,
+        reviewer=engine.reviewer.model if mode == "answers" else None,
+        reviewer_digest=engine.review_digest if mode == "answers" else None,
         ollama_host=s.ollama_host,
         generator=s.llm_model,
         quick=quick,
         mode=mode,
         answer_route=s.retrieval_mode,
         startup=startup,
-        summary=summarize(results),
+        summary=summary,
         results=results,
     )
 
@@ -290,24 +312,38 @@ def main():
     parser.add_argument(
         "--quick", action="store_true", help="Prior regressions and control cases"
     )
+    host = parser.add_mutually_exclusive_group()
+    host.add_argument(
+        "--ipv4", action="store_true", help="Explicit IPv4 loopback (default)"
+    )
+    host.add_argument(
+        "--localhost", action="store_true", help="Compare the legacy host"
+    )
     parser.add_argument(
-        "--ipv4", action="store_true", help="Use the loopback IP instead of localhost"
+        "--reviewer", help="Different installed local model for online verification"
     )
     parser.add_argument("--model", help="Exact name of an installed local chat model")
     args = parser.parse_args()
     settings = Settings.from_root()
     if args.ipv4:
         settings = replace(settings, ollama_host="http://127.0.0.1:11434")
+    if args.localhost:
+        settings = replace(settings, ollama_host="http://localhost:11434")
+    if args.reviewer:
+        if args.mode != "answers":
+            parser.error("--reviewer requires answers")
+        settings = replace(settings, review_model=args.reviewer)
     if args.model:
         if args.mode not in ("answers", "baseline"):
             parser.error("--model requires answers or baseline")
-        from ollama import Client
-
-        models = Client(host=settings.ollama_host, timeout=10).list().models
+        models = pooled_client(settings.ollama_host).list().models
         if "cloud" in args.model.lower() or args.model not in {x.model for x in models}:
             parser.error("Choose a local model tag from ollama list")
         settings = replace(settings, llm_model=args.model)
-    engine = RAG(replace(settings, retrieval_mode=args.answer_route))
+    try:
+        engine = RAG(replace(settings, retrieval_mode=args.answer_route))
+    except ValueError as exc:
+        parser.error(str(exc))
     report = benchmark(args.mode, engine, args.save_raw, args.quick)
     suffix = (
         "_hybrid" if args.mode == "answers" and args.answer_route == "hybrid" else ""
@@ -318,7 +354,11 @@ def main():
         suffix += "_" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.model)
     if args.ipv4:
         suffix += "_ipv4"
-    path = Path(__file__).with_name(args.mode + suffix + "_v4.json")
+    if args.localhost:
+        suffix += "_localhost"
+    if args.reviewer:
+        suffix += "_reviewer_" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.reviewer)
+    path = Path(__file__).with_name(args.mode + suffix + "_v5.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["startup"])
     print(report["summary"])

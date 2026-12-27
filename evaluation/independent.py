@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 from statistics import mean
 from src.config import Settings
+from src.ollama_client import check_models
 from src.evidence import Strict, parse, Reject
 from src.llm import OllamaLLM
 from src.data_loader import load_jsonl
@@ -18,23 +20,50 @@ class Review(Strict):
     reason: str
 
 
-def check_models(generator, judge, models):
-    ids = {m.model: m.digest for m in models}
-    if not ids.get(generator) or not ids.get(judge):
-        raise ValueError(
-            "Use exact model names from ollama list. Both models must be local."
+def audit_citations(results, corpus):
+    """Check final topic citations against the local corpus without a model."""
+    summary = dict(answered=0, abstained=0, consistent=0, all_reference_ids=0)
+    failures = []
+    for row in results:
+        if row["group"] != "topic":
+            continue
+        if not row["found"]:
+            summary["abstained"] += 1
+            continue
+        summary["answered"] += 1
+        summary["all_reference_ids"] += set(row["gold"]) <= set(row["found"])
+        evidence = row["evidence"]
+        markers = {int(n) for n in re.findall(r"\[المصدر (\d+)\]", row["answer"])}
+        valid = (
+            len(evidence) == len(markers)
+            and markers == {e["citation"] for e in evidence}
+            and [e["article"] for e in evidence] == row["found"]
         )
-    if ids[generator] == ids[judge]:
-        raise ValueError("A different model digest is required.")
-    if any("cloud" in name.lower() for name in (generator, judge)):
-        raise ValueError("Use local models.")
-    return ids[judge]
+        for e in evidence:
+            text = corpus.get(e["article"], "")
+            paragraphs = {
+                line.strip() for line in text.splitlines()[1:] if line.strip()
+            }
+            valid = (
+                valid
+                and bool(e["paragraphs"])
+                and all(quote in paragraphs for quote in e["paragraphs"])
+            )
+        if valid:
+            summary["consistent"] += 1
+        else:
+            failures.append(row["question"])
+    return dict(summary=summary, failures=failures)
 
 
 def evaluate(report, judge, corpus):
-    if report.get("version") not in (3, 4) or report.get("mode") != "answers":
-        raise ValueError("Use a V3 or V4 answers report")
+    if report.get("version") not in (3, 4, 5) or report.get("mode") != "answers":
+        raise ValueError("Use a V3, V4 or V5 answers report")
     digest = check_models(report["generator"], judge.model, judge.client.list().models)
+    if report.get("reviewer_digest") == digest or report.get("reviewer") == judge.model:
+        raise ValueError(
+            "For a blind audit, use a different model from the online reviewer."
+        )
     rows = []
     for item in report["results"]:
         if item["group"] != "topic":
@@ -75,15 +104,25 @@ def evaluate(report, judge, corpus):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--judge", required=True)
+    parser.add_argument(
+        "--judge", help="Optional local model for a blind semantic review"
+    )
     args = parser.parse_args()
     settings = Settings.from_root()
-    judge = OllamaLLM(args.judge, settings.ollama_host)
     corpus = {
         TITLES[row["sequence"].strip(" :")]: row["text"]
         for row in load_jsonl(settings.metadata_file)
     }
-    report = evaluate(json.loads(args.report.read_text(encoding="utf8")), judge, corpus)
-    path = args.report.with_name(args.report.stem + "_review.json")
+    source = json.loads(args.report.read_text(encoding="utf8"))
+    if source.get("mode") != "answers" or source.get("version") not in (3, 4, 5):
+        parser.error("Use a V3, V4 or V5 answers report")
+    if args.judge:
+        judge = OllamaLLM(args.judge, settings.ollama_host)
+        report = evaluate(source, judge, corpus)
+        suffix = "_review.json"
+    else:
+        report = audit_citations(source["results"], corpus)
+        suffix = "_citations.json"
+    path = args.report.with_name(args.report.stem + suffix)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["summary"], path)

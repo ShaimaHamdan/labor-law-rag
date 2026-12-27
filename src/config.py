@@ -10,7 +10,7 @@ class Settings:
     metadata_file: Path
     embedding_model: str = "qwen3-embedding:0.6b"
     llm_model: str = "qwen3:8b"
-    ollama_host: str = "http://localhost:11434"
+    ollama_host: str = "http://127.0.0.1:11434"
     top_k: int = 5
     candidate_k: int = 15
     max_output_tokens: int = 1280
@@ -20,6 +20,9 @@ class Settings:
     rewrite: bool = False
     max_distance: float | None = None
     reranker_path: str | None = None
+
+    pool_idle_seconds: float = 60
+    review_model: str | None = None
 
     @classmethod
     def from_root(cls, project_root: Path | None = None):

@@ -22,16 +22,18 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
-## V4 retrieval and answers
+## V5 retrieval and answers
 
-1. Look up explicit article numbers from the title map. Standalone text requests bypass inference. Numbered records remain intact.
-2. Use exact FAISS search by default. Classify Arabic topic questions with local rules. Keep two candidate articles for focused questions or definitions, three for explanations, alternatives or lists, and four for multi-part questions. A distinctive Arabic term with only one matching document can add one article to the adaptive route. This is a heuristic and can add noise. Check `candidate_articles`, `context_articles` and `lexical_addition` when diagnosing retrieval.
-3. For long definition lists with a matching heading, retain the introduction and the complete entry. The UI can still display the original article. Whole provisions remain available for other topics.
-4. Generate concise JSON claims tied to paragraph IDs. Python extracts quotations and checks the references, numbers, repeated questions and copied instructions. A separate call to the generator labels support and relevance for each claim. Only retain a filtered answer if the reviewer considers the remaining statements complete. Rebuild citations using only retained claims.
-5. Each draft gets a schema with exactly one required decision per claim ID. Review order can vary. Missing, extra and duplicate keys fail validation. There is one shared correction budget. A malformed review retries verification alone, preserving the draft. An incomplete answer with dropped claims retains the supported, relevant statements and requests a patch. The combined answer must pass another full review. An explicit abstention ends processing. Repeating the same normalized claims, even with different citation numbers or a different order, stops the retry before another model vote. The check cannot detect arbitrary paraphrases.
-6. Only accepted and direct responses enter the 32-entry answer cache. Each process caches 128 embeddings and serves two concurrent requests. A generated answer normally takes two chat calls, with up to four when retrying.
+1. Look up explicit article numbers from the title map. Requests for the article text bypass inference. Numbered records stay intact.
+2. Use exact FAISS search on the adaptive route. Initially keep two articles for focused questions or definitions, three for explanations, alternatives or lists, and four for multi-part questions. A distinctive term may add a unique article. Hybrid fusion considers at least three candidates when available.
+3. Trim weak secondary articles using corpus frequency and Arabic word overlap. Skip this step for explicit references, definitions and multi-part questions. A glossary lookup can still keep the introduction and a matching entry. This heuristic may miss paraphrases. Compare `candidate_articles`, `planned_articles` and `context_articles`.
+4. Generate JSON claims bound to paragraph IDs. Remove repeated statements after normalizing spelling and punctuation. Keep the first citation binding. Python checks references and compares digits, common Arabic counts up to 99 with units, and some explicit minimum and maximum expressions. Original quotations are unchanged. The rules do not cover every grammatical form or prove semantic equivalence.
+5. Review each claim for support and relevance. Rebuild citations from retained claims. A reviewer must also mark the resulting answer complete. The default uses the generator for review. A different installed chat model can verify claims with `--reviewer` or `Settings.review_model`.
+6. Allow one correction. A truncated draft gets a larger output budget up to the configured cap. An invalid verdict retries verification alone. For incomplete drafts with discarded claims, keep supported statements, merge the correction, remove overlaps and review the combined answer again. A cleaned subset may pass only after a fresh completeness check. Unchanged rejected drafts, explicit abstentions and unresolved failures return the insufficient-evidence message.
 
-The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciprocal rank fusion. When a distance cutoff is enabled, adaptive retrieval skips the distinctive-term supplement and can fall back to hybrid search when all dense hits miss the cutoff and BM25 has hits.
+Each engine shares a single Ollama client for embeddings, generation and verification. The default endpoint is `http://127.0.0.1:11434`. The HTTP pool holds up to four idle connections for 60 seconds, configurable with `pool_idle_seconds`. This is separate from Ollama model residency. Each process caches 128 embeddings and up to 32 successful answers. The web app serves two requests concurrently.
+
+The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciprocal rank fusion. With a distance cutoff, adaptive retrieval skips the distinctive-term supplement and can fall back to hybrid search when all dense hits miss the cutoff and BM25 has hits.
 
 ## Installation & Setup
 
@@ -40,6 +42,7 @@ The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciproc
 ```bash
 git clone https://github.com/ShaimaHamdan/labor-law-rag.git
 cd labor-law-rag
+git switch rag-v5
 ```
 
 ### 2. Create a Virtual Environment
@@ -145,28 +148,31 @@ python -m evaluation.benchmark --mode answers
 python -m evaluation.benchmark --mode answers --answer-route hybrid
 ```
 
-The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v4.json`. The full default run writes `evaluation/answers_v4.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
+The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v5.json`. The full default run writes `evaluation/answers_v5.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
 
-### V4 timing and model comparisons
+### V5 timing and model comparisons
 
-Start with the default Qwen model and host for a comparable run. The answer budget varies by intent from 256 tokens for focused requests to 1,280 for lists. Look at `length_stops` before tightening budgets. Output token counts and generation rates are recorded separately for drafts and reviews when provided by Ollama. The `verification_only_retries` counter excludes draft regeneration.
+The initial draft budget varies from 256 tokens for focused requests to 1,280 for lists. A `length` stop triggers a single retry with twice the initial budget, capped at `max_output_tokens`. A second truncated draft fails closed. Inspect `draft_calls`, `verdict_calls`, `verification_only_retries`, `deduplicated_claims`, `recovered_claims` and `filtered_articles`.
 
-These optional commands isolate local connection and model differences.
+Use these optional commands to compare hosts and models.
 
 ```cmd
 python -m evaluation.connection
-python -m evaluation.benchmark --mode answers --quick --ipv4
+python -m evaluation.benchmark --mode answers --quick --localhost
 python -m evaluation.benchmark --mode answers --quick --model MODEL_TAG
+python -m evaluation.benchmark --mode answers --quick --reviewer REVIEWER_TAG
 ```
 
-The connection probe alternates host order for 70 matched pairs after priming both clients. It checks vector consistency and writes `evaluation/connection_v4.json`. It measures embeddings in isolation. The default endpoint remains localhost. Use the IPv4 run to compare full requests. Replace MODEL_TAG with another installed, local, structured-output-capable Ollama chat tag. Changing this flag changes both the writer and its internal reviewer. Compare final answers with the same independent reviewer. Separate output filenames preserve the default run.
+The connection probe alternates host order for 70 matched pairs, checks vector consistency and writes `evaluation/connection_v5.json`. It measures embeddings in isolation. The answers benchmark uses IPv4 by default and still accepts `--ipv4`. The legacy host, explicit IPv4, alternate generator and alternate reviewer runs have distinct output names.
+
+Replace tags with exact installed, local chat model names from `ollama list` that support structured output. An embedding model cannot review answers. The reviewer must have a different digest from the generator. Its inference time counts toward answer latency. No additional model is required for a default run. Compare `evaluation_source` and `reviewer` before interpreting scores.
 
 ### Reading the reports
 
 - Startup probes are excluded from aggregate metrics. Check `initial_state` for model residency before interpreting the first call as cold. Rerun after a fresh Ollama start for a cold measurement. Timed cases bypass the answer cache. The embedding cache is cleared after warmup.
 - For answers, `found` and top-level ranking metrics measure citations. The nested `retrieval` metrics use candidates from that same request. Hit@1 and Precision@1 coincide with one returned position. The six negative controls contribute to abstention metrics only.
 - Each attempt records stage times and a reason, e.g. `model_abstention`, `invalid_draft`, `unknown_paragraph`, `unsupported_claim` or `incomplete`. Rejections count attempts. Outcomes count questions. Inspect both before attributing a failure to retrieval.
-- Faithfulness averages the fraction of supported statements per judged draft. Answer relevancy averages the per-draft fraction of on-topic claims. These metrics include rejected drafts and retries. Both are null without valid verdicts. These are self-assessments by the same model and require human review. Coverage, abstention and citation retrieval must be interpreted alongside them.
+- Faithfulness averages the fraction of supported statements per judged draft. Answer relevancy averages the per-draft fraction of on-topic claims. These metrics include rejected drafts and retries. Both are null without valid verdicts. These are model estimates and require human review. Coverage, abstention and citation retrieval must be interpreted alongside them.
 
 - `embedding_profile` separates cache hits from Ollama calls and records client time, model load time, total server time, prompt evaluation time and token count where available. Server timings can overlap. The client minus server difference includes serialization and scheduling. It does not isolate network delay.
 - `context_char_reduction` counts source characters, excluding prompt wrappers. `reference_citation_precision` measures the share of cited article IDs in the provisional labels. Neither measures legal correctness.
@@ -176,17 +182,27 @@ The connection probe alternates host order for 70 matched pairs after priming bo
 If you have the earlier reports, replay candidate selection and compare retry signatures without calling Ollama.
 
 ```cmd
-python -m evaluation.replay evaluation/dense.json evaluation/answers_quick_v2.json
+python -m evaluation.replay evaluation/dense.json evaluation/hybrid.json evaluation/answers_quick_ipv4_v4.json
 ```
 
-The replay uses saved candidate IDs and the current corpus. It cannot measure new answer quality or inference latency. These are development cases. Validate on separate questions before making general performance claims.
+The replay uses saved candidate IDs and the current corpus. It compares all reference IDs and character counts before planning, after planning and after filtering. Retry comparisons report malformed pairs separately. It cannot measure new answer quality or inference latency. These are development cases. Validate on separate questions before making general performance claims.
 
-### Optional review with a second model
+### Independent checks
 
-After timing, choose a locally installed Arabic-capable chat model distinct from the generator. Replace `MODEL_TAG` with its exact tag from `ollama list`. No model is downloaded by this command.
+Each V5 answers benchmark runs a model-free citation audit after timing. This compares final topic citation markers, article IDs and quoted paragraphs with the local corpus. A consistent citation may still be irrelevant or support only part of an answer. To list inconsistent cases from a V3, V4 or V5 report, run the following command.
 
 ```cmd
-python -m evaluation.independent evaluation/answers_quick_v4.json --judge MODEL_TAG
+python -m evaluation.independent evaluation/answers_quick_v5.json
+```
+
+The result goes to a separate `_citations.json` file.
+
+### Optional blind review
+
+After timing, choose a locally installed Arabic-capable chat model distinct from both the generator and any online reviewer. Replace `MODEL_TAG` with its exact tag from `ollama list`. No model is downloaded by this command.
+
+```cmd
+python -m evaluation.independent evaluation/answers_quick_v5.json --judge MODEL_TAG
 ```
 
 The command checks that the installed tags have different digests. It writes a separate `_review.json` beside the input. The reviewer sees the question, final answer, citations and reference texts without prior verdicts or drafts. It scores answered topics only and reports abstentions separately. A different digest does not guarantee independent errors. Have a qualified reviewer assess high-impact decisions.

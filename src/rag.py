@@ -5,6 +5,7 @@ from threading import Lock
 from hashlib import sha256
 from time import perf_counter
 from .config import Settings
+from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
 from .embedding import OllamaEmbedding
 from .llm import INSUFFICIENT_ANSWER, OllamaLLM, track_calls
@@ -13,17 +14,28 @@ from .vector_store import FaissVectorStore
 
 
 from .context import ContextPlanner, CLAIM_LIMITS, intent
-from .evidence import Draft, Reject, parse, bind, assess, signature
+from .evidence import Draft, Reject, parse, bind, assess, signature, unique_claims
 
 
 class RAG:
     def __init__(self, settings=None):
         self.settings = s = settings or Settings.from_root()
-        self.llm = OllamaLLM(s.llm_model, s.ollama_host, s.max_output_tokens)
+        client = pooled_client(s.ollama_host, s.pool_idle_seconds)
+        self.llm = OllamaLLM(
+            s.llm_model, s.ollama_host, s.max_output_tokens, client=client
+        )
+        self.reviewer = self.llm
+        self.review_digest = None
+        if s.review_model:
+            self.review_digest = check_models(
+                s.llm_model, s.review_model, client.list().models
+            )
+            self.reviewer = OllamaLLM(s.review_model, s.ollama_host, client=client)
+        self.embedder = OllamaEmbedding(s.embedding_model, s.ollama_host, client=client)
         self.retriever = r = Retriever(
             FaissVectorStore(s.index_file),
             JsonlDataLoader(s.metadata_file),
-            OllamaEmbedding(s.embedding_model, s.ollama_host),
+            self.embedder,
             self.llm,
             self.llm,
             s.candidate_k,
@@ -56,7 +68,7 @@ class RAG:
                 progress_callback=progress_callback,
             )
         with timed(m, "context_ms"):
-            chunks = self.planner.select(
+            chunks = self.planner.prepare(
                 query,
                 chunks,
                 m,
@@ -91,7 +103,7 @@ class RAG:
         """Retry only the reviewer when the schema fails. Never vote twice on a valid rejection."""
         for repair in ((False, True) if record["attempt"] == 1 else (False,)):
             key = "verdict_repair" if repair else "verdict"
-            raw[key] = self.llm.verify(query, audit, chunks, repair=repair)
+            raw[key] = self.reviewer.verify(query, audit, chunks, repair=repair)
             try:
                 return assess(raw[key], audit, record)
             except Reject as exc:
@@ -100,6 +112,8 @@ class RAG:
                 record["verification_retry"] = "invalid_verdict"
 
     def compose(self, query, chunks, m, raw_trace=None):
+        m["reviewer"] = self.reviewer.model
+        m["independent_review"] = self.review_digest is not None
         m["attempts"] = []
         if not chunks:
             m["outcome"] = "no_results"
@@ -119,20 +133,26 @@ class RAG:
                 with timed(record, "generation_ms"), track_calls(record):
                     raw["draft"] = self.llm.generate_answer(query, chunks, feedback)
                 with timed(record, "validation_ms"):
+                    if any(
+                        c.get("done_reason") == "length"
+                        for c in record.get("calls", [])
+                    ):
+                        raise Reject("truncated_draft")
                     draft = parse(Draft, raw["draft"])
                     if not draft.claims:
                         raise Reject("model_abstention")
-                    if preserved:
-                        fixed = Draft(claims=preserved)
-                        if signature(fixed) & signature(draft):
-                            raise Reject("duplicate_retry")
-                        if len(preserved) + len(draft.claims) > limit:
-                            raise Reject("excess_claims")
-                        draft = Draft(claims=preserved + draft.claims)
+                    # A repair may return a whole corrected answer instead of a patch.
+                    # A clean subset must still pass an explicit completeness check.
+                    combined = preserved + draft.claims
+                    unique = unique_claims(combined)
+                    record["deduplicated"] = len(combined) - len(unique)
+                    if len(unique) > limit:
+                        raise Reject("excess_claims")
+                    draft = Draft(claims=unique)
                     if previous and signature(draft) == previous:
                         raise Reject("duplicate_retry")
-                    if len(draft.claims) > limit:
-                        raise Reject("excess_claims")
+                    if preserved:
+                        record["preserved_count"] = len(preserved)
                     result, audit = bind(
                         query, draft, chunks, self.settings.quotes_only
                     )
@@ -146,6 +166,8 @@ class RAG:
                             query, filtered, chunks, self.settings.quotes_only
                         )
                     record["returned_claims"] = len(keep)
+                    if preserved:
+                        record["recovered"] = sum(i < len(preserved) for i in keep)
                 record["outcome"] = m["outcome"] = "accepted"
                 return result
             except Reject as exc:
