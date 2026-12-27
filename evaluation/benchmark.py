@@ -279,7 +279,7 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         corpus = {row["article_number"]: row["text"] for row in r.rows}
         summary["topic"]["citation_audit"] = audit_citations(results, corpus)["summary"]
     return dict(
-        version=6,
+        version=7,
         local_pair_models=s.models_dir is not None,
         min_relevance=s.min_relevance,
         min_entailment=s.min_entailment,
@@ -360,7 +360,7 @@ def main():
         suffix += "_localhost"
     if args.reviewer:
         suffix += "_reviewer_" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.reviewer)
-    path = Path(__file__).with_name(args.mode + suffix + "_v6.json")
+    path = Path(__file__).with_name(args.mode + suffix + "_v7.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["startup"])
     print(report["summary"])

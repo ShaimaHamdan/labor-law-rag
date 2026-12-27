@@ -68,7 +68,7 @@ def evaluate(engine):
             )
         results.append(row)
     return dict(
-        version=6,
+        version=7,
         local_pair_models=engine.nli is not None,
         nli_probe=article_80_probe(engine, corpus),
         passed=sum(x["passed"] for x in results),
@@ -79,7 +79,7 @@ def evaluate(engine):
 
 if __name__ == "__main__":
     result = evaluate(RAG(Settings.for_app()))
-    path = Path(__file__).with_name("adversarial_v6.json")
+    path = Path(__file__).with_name("adversarial_v7.json")
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
     print(result["passed"], "/", result["total"], path)
     if probe := result["nli_probe"]:

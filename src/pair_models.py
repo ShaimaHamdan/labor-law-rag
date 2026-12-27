@@ -11,6 +11,8 @@ class PairModel:
         from tokenizers import Tokenizer
         import onnxruntime as ort
 
+        # V7 loads verified models locally, with runtime telemetry disabled.
+        ort.disable_telemetry_events()
         self.name = name
         folder = root / name
         for remote, expected in ARTIFACTS[name][2].items():
