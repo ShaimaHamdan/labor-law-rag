@@ -12,6 +12,12 @@ from app.app import app, slots
 from evaluation.benchmark import score
 
 
+def read_test_index(path):
+    # Python handles Unicode Windows paths. FAISS receives a binary stream.
+    with path.open("rb") as stream:
+        return faiss.read_index(faiss.PyCallbackIOReader(stream.read))
+
+
 class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -59,6 +65,7 @@ class Tests(unittest.TestCase):
                 p = Path(d) / "مؤشر.bin"
                 v = np.eye(3, dtype=np.float32)
                 FaissVectorStore(p).build([v[:2], v[2:]], kind)
+                self.assertEqual(read_test_index(p).ntotal, 3)
                 db = FaissVectorStore(p)
                 self.assertEqual(db.search(v[1:2], 1)[1][0, 0], 1)
                 with self.assertRaises(ValueError):
@@ -67,7 +74,7 @@ class Tests(unittest.TestCase):
                     db.save([])
 
     def test_hybrid(self):
-        f = faiss.read_index(str(self.engine.settings.index_file))
+        f = read_test_index(self.engine.settings.index_file)
         with patch.object(self.r, "embed", return_value=f.reconstruct_n(110, 1)):
             rows = self.r.retrieve("إجازة سنوية", 5)
         self.assertEqual(rows[0]["article_number"], "109")
@@ -107,7 +114,7 @@ class Tests(unittest.TestCase):
         model = RAG()
         row = model.retriever.rows[110]
         evidence = row["text"].splitlines()[1]
-        vector = faiss.read_index(str(model.settings.index_file)).reconstruct_n(110, 1)
+        vector = read_test_index(model.settings.index_file).reconstruct_n(110, 1)
         with patch.object(model.retriever, "embed", return_value=vector), patch.object(
             model.llm, "_chat", return_value=f"إجازة سنوية [المصدر 1] | {evidence}"
         ) as chat:
@@ -119,7 +126,7 @@ class Tests(unittest.TestCase):
             chat.assert_called_once()
 
     def test_every_vector(self):
-        f = faiss.read_index("faiss_index.bin")
+        f = read_test_index(self.engine.settings.index_file)
         for i in range(f.ntotal):
             distance, ids = self.r.vector_store.search(
                 f.reconstruct_n(i, 1), 1, len(self.r.rows)
