@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -23,6 +23,25 @@ class Settings:
 
     pool_idle_seconds: float = 60
     review_model: str | None = None
+
+    models_dir: Path | None = None
+    min_relevance: float = 0.005
+    min_entailment: float = 0.5
+
+    def __post_init__(self):
+        if not (0 <= self.min_relevance <= 1 and 0 <= self.min_entailment <= 1):
+            raise ValueError("Confidence thresholds must be in [0,1].")
+
+    @classmethod
+    def for_app(cls):
+        from .local_models import DIRECTORY
+
+        settings = cls.from_root()
+        return (
+            replace(settings, models_dir=DIRECTORY)
+            if (DIRECTORY / "READY").is_file()
+            else settings
+        )
 
     @classmethod
     def from_root(cls, project_root: Path | None = None):

@@ -5,6 +5,8 @@ from threading import Lock
 from hashlib import sha256
 from time import perf_counter
 from .config import Settings
+from .arabic import analyze, incident_answer
+from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
 from .embedding import OllamaEmbedding
@@ -14,7 +16,16 @@ from .vector_store import FaissVectorStore
 
 
 from .context import ContextPlanner, CLAIM_LIMITS, intent
-from .evidence import Draft, Reject, parse, bind, assess, signature, unique_claims
+from .evidence import (
+    Draft,
+    Reject,
+    parse,
+    bind,
+    assess,
+    signature,
+    unique_claims,
+    verify_entailment,
+)
 
 
 class RAG:
@@ -41,6 +52,11 @@ class RAG:
             s.candidate_k,
         )
         self.planner = ContextPlanner(r.rows)
+        self.nli = None
+        r.min_relevance = s.min_relevance
+        if s.models_dir is not None:
+            r.cross_encoder = load_model(s.models_dir, "ce")
+            self.nli = load_model(s.models_dir, "nli")
         r.rewrite = s.rewrite
         r.max_distance = s.max_distance
         if s.reranker_path:
@@ -57,6 +73,24 @@ class RAG:
             for f in (self.settings.metadata_file, self.settings.index_file)
         )
 
+    def prepare_context(self, query, candidates, metrics):
+        route = metrics.get("route")
+        if route == "incident":
+            return candidates
+        chunks = self.planner.prepare(
+            query,
+            candidates,
+            metrics,
+            allow_supplement=route not in {"hybrid", "hybrid_fallback"}
+            and self.settings.max_distance is None,
+        )
+        metrics["pre_rank_articles"] = metrics["context_articles"]
+        ranked = self.retriever.rerank_context(analyze(query).search, chunks, metrics)
+        metrics["context_articles"] = [x["article_number"] for x in ranked]
+        if not ranked:
+            metrics["context_chars"] = 0
+        return ranked
+
     def _answer(self, query, progress_callback, raw_trace):
         m = {}
         with timed(m, "retrieval_ms"):
@@ -68,13 +102,7 @@ class RAG:
                 progress_callback=progress_callback,
             )
         with timed(m, "context_ms"):
-            chunks = self.planner.prepare(
-                query,
-                chunks,
-                m,
-                allow_supplement=self.settings.retrieval_mode == "adaptive"
-                and self.settings.max_distance is None,
-            )
+            chunks = self.prepare_context(query, chunks, m)
         m["retrieved"] = [x["article_number"] for x in chunks]
         if chunks and (
             any(x["repealed"] for x in chunks)
@@ -115,8 +143,15 @@ class RAG:
         m["reviewer"] = self.reviewer.model
         m["independent_review"] = self.review_digest is not None
         m["attempts"] = []
+        info = analyze(query)
+        if info.incident:
+            answer = incident_answer(query, info, chunks, m)
+            if answer is not None:
+                return answer
+            m["outcome"] = "insufficient_evidence"
+            return INSUFFICIENT_ANSWER, []
         if not chunks:
-            m["outcome"] = "no_results"
+            m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
             return INSUFFICIENT_ANSWER, []
         feedback = None
         previous = None
@@ -165,6 +200,14 @@ class RAG:
                         result, _ = bind(
                             query, filtered, chunks, self.settings.quotes_only
                         )
+                    if self.nli is not None:
+                        with timed(record, "entailment_ms"):
+                            verify_entailment(
+                                self.nli,
+                                [audit[i] for i in keep],
+                                self.settings.min_entailment,
+                                record,
+                            )
                     record["returned_claims"] = len(keep)
                     if preserved:
                         record["recovered"] = sum(i < len(preserved) for i in keep)
@@ -236,7 +279,11 @@ class RAG:
                 self.cache.move_to_end(digest)
         if not hit:
             result, stages = self._answer(key, progress_callback, raw_trace)
-        if not hit and use_cache and stages["outcome"] in ("direct", "accepted"):
+        if (
+            not hit
+            and use_cache
+            and stages["outcome"] in ("direct", "accepted", "verified_excerpt")
+        ):
             with self.lock:
                 self.cache[digest] = result
                 while len(self.cache) > self.settings.cache_size:

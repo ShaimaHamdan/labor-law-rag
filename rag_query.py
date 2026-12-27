@@ -2,7 +2,7 @@ from src.config import Settings
 from src.data_loader import JsonlDataLoader
 from src.rag import RAG
 
-SETTINGS = Settings.from_root()
+SETTINGS = Settings.for_app()
 INDEX_FILE = SETTINGS.index_file
 META_FILE = SETTINGS.metadata_file
 EMBED_MODEL = SETTINGS.embedding_model

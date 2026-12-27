@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from .retriever import clean
+from .arabic import analyze, incident_direction
 from .quantities import numbers_supported
 
 
@@ -117,6 +118,10 @@ def bind(query, draft, chunks, quotes_only=False):
     if not draft.claims:
         raise Reject("model_abstention")
     catalog = passages(chunks)
+    # A list item's legal effect often lives in the introductory paragraph.
+    first = {}
+    for n, text in catalog.values():
+        first.setdefault(n, text)
     sources = {}
     lines = []
     audit = []
@@ -132,11 +137,24 @@ def bind(query, draft, chunks, quotes_only=False):
             source = sources.setdefault(
                 n, dict(row, article=row["sequence"], citation=n, evidence=[])
             )
-            if quote not in source["evidence"]:
-                source["evidence"].append(quote)
-            quotes.append(quote)
+            linked = [quote]
+            if first[n].endswith(":") and quote != first[n]:
+                linked.insert(0, first[n])
+            for line in linked:
+                if line not in source["evidence"]:
+                    source["evidence"].append(line)
+                if line not in quotes:
+                    quotes.append(line)
             if n not in refs:
                 refs.append(n)
+        event = analyze(claim.text)
+        if event.incident:
+            directions = {incident_direction(quote) for quote in quotes} - {""}
+            if not directions or (
+                claim.text not in quotes
+                and (not event.actor or directions != {event.actor})
+            ):
+                raise Reject("unsupported_event")
         if not numbers_supported(claim.text, quotes):
             raise Reject("unsupported_number")
         statement = " ".join(quotes) if quotes_only else claim.text
@@ -182,3 +200,24 @@ def assess(raw, audit, record):
     if not verdict.complete:
         raise Reject("incomplete")
     return keep
+
+
+def verify_entailment(model, audit, threshold, record):
+    """Only cited paragraphs may support a retained claim. Never score the question."""
+    from math import isfinite
+
+    scores = []
+    record["entailment_scores"] = scores
+    for index, item in enumerate(audit, 1):
+        premise = " ".join(item["evidence"])
+        claim = item["statement"]
+        if premise.strip() == claim.strip():
+            scores.append(None)  # Complete verbatim evidence, no classifier call.
+            continue
+        score = model.entailment(premise, claim)
+        if not isfinite(score) or not 0 <= score <= 1:
+            raise Reject("invalid_entailment_score")
+        scores.append(round(score, 6))
+        if score == 0.0 or score < threshold:
+            record["low_entailment_claim"] = index
+            raise Reject("not_entailed")
