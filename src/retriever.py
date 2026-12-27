@@ -106,7 +106,7 @@ class Retriever:
             if scores[i] > 0 and not self.rows[i]["repealed"]
         ][: self.candidate_k]
 
-    def retrieve(self, query, k, progress_callback=None, metrics=None, mode="hybrid"):
+    def retrieve(self, query, k, progress_callback=None, metrics=None, mode="adaptive"):
         m = {} if metrics is None else metrics
         refs = references(query)
         if refs and mode != "dense":
@@ -116,11 +116,15 @@ class Retriever:
             return [self.rows[self.lookup[n]].copy() for n in refs]
         m["route"] = mode
         with timed(m, "bm25_ms"):
-            sparse = self.lexical(query) if mode != "dense" else []
+            sparse = (
+                self.lexical(query)
+                if mode in ("hybrid", "bm25") or (self.rewrite and mode=="adaptive")
+                else []
+            )
         if mode == "bm25":
             return [self.rows[i].copy() for i in sparse[:k]]
         q = query
-        if self.rewrite and not sparse:
+        if self.rewrite and not sparse and mode != "dense":
             with timed(m, "rewrite_ms"):
                 q = self.query_normalizer.normalize(query) or query
         with timed(m, "embedding_ms"):
@@ -138,6 +142,23 @@ class Retriever:
                 and not self.rows[i]["repealed"]
                 and (self.max_distance is None or d <= self.max_distance)
             ]
+        m["nearest_l2_squared"] = float(distances[0][0]) if indices[0][0] >= 0 else None
+        if mode == "adaptive":
+            sparse = []
+            m["route"] = "dense"
+            if not dense and self.max_distance is not None:
+                m["route"] = "hybrid_fallback"
+                with timed(m,"fallback_bm25_ms"):
+                    sparse = self.lexical(query)
+                dense = (
+                    [
+                        int(i)
+                        for i in indices[0]
+                        if i >= 0 and not self.rows[i]["repealed"]
+                    ]
+                    if sparse
+                    else []
+                )
         ids = fuse(dense, sparse)
         if self.reranker and ids:
             with timed(m, "rerank_ms"):

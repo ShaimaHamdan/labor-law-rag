@@ -16,6 +16,7 @@ class Settings:
     max_output_tokens: int = 768
     cache_size: int = 32
     quotes_only: bool = False
+    retrieval_mode: str = "adaptive"
     rewrite: bool = False
     max_distance: float | None = None
     reranker_path: str | None = None

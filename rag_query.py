@@ -35,7 +35,7 @@ def retrieve(query, k=TOP_K):
 
 
 def generate_answer(query, chunks):
-    return _rag.llm.generate_answer(query, chunks)
+    return _rag.compose(query, chunks, {})[0]
 
 
 def rag_query(query, progress_callback=None):

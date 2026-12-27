@@ -12,37 +12,7 @@ from .retriever import Retriever, timed
 from .vector_store import FaissVectorStore
 
 
-def validate(answer, chunks, quotes_only=False):
-    used = {}
-    lines = []
-    for line in answer.strip().splitlines():
-        if not line.strip():
-            continue
-        match = re.fullmatch(r"(.+?)\s*\[المصدر\s+(\d+)\]\s*\|\s*(.+)", line.strip())
-        if not match:
-            return INSUFFICIENT_ANSWER, []
-        claim, n, quote = match[1].strip(), int(match[2]), match[3].strip()
-        if not claim or "[" in claim or "]" in claim:
-            return INSUFFICIENT_ANSWER, []
-        if not 1 <= n <= len(chunks):
-            return INSUFFICIENT_ANSWER, []
-        row = chunks[n - 1]
-        norm = lambda x: " ".join(x.split())
-        if not quote or norm(quote) not in {
-            norm(p) for p in row["text"].splitlines()[1:] if p.strip()
-        }:
-            return INSUFFICIENT_ANSWER, []
-        # A quoted paragraph must exist, and generated numbers must appear there.
-        digits = lambda s: {int(x) for x in re.findall(r"\d+", s)}
-        if not digits(claim) <= digits(quote):
-            return INSUFFICIENT_ANSWER, []
-        used.setdefault(n, dict(row, citation=n, article=row["sequence"], evidence=[]))[
-            "evidence"
-        ].append(quote)
-        lines.append(f"{quote if quotes_only else claim} [المصدر {n}]")
-    if not used:
-        return INSUFFICIENT_ANSWER, []
-    return "\n".join(lines), list(used.values())
+from .evidence import Draft, Reject, parse, bind, assess
 
 
 class RAG:
@@ -73,15 +43,17 @@ class RAG:
             for f in (self.settings.metadata_file, self.settings.index_file)
         )
 
-    def _answer(self, query, progress_callback):
+    def _answer(self, query, progress_callback, raw_trace):
         m = {}
         with timed(m, "retrieval_ms"):
             chunks = self.retriever.retrieve(
                 query,
                 self.settings.top_k,
                 metrics=m,
+                mode=self.settings.retrieval_mode,
                 progress_callback=progress_callback,
             )
+        m["retrieved"] = [x["article_number"] for x in chunks]
         if chunks and (
             any(x["repealed"] for x in chunks)
             or (
@@ -92,6 +64,7 @@ class RAG:
                 )
             )
         ):
+            m["outcome"] = "direct"
             sources = [
                 dict(x, article=x["sequence"], citation=i)
                 for i, x in enumerate(chunks, 1)
@@ -102,13 +75,60 @@ class RAG:
             ), m
         if progress_callback:
             progress_callback(75)
-        with timed(m, "generation_ms"):
-            answer = self.llm.generate_answer(query, chunks)
-        with timed(m, "validation_ms"):
-            result = validate(answer, chunks, self.settings.quotes_only)
-        return result, m
+        return self.compose(query, chunks, m, raw_trace), m
 
-    def query(self, query, progress_callback=None, metrics=None):
+    def compose(self, query, chunks, m, raw_trace=None):
+        m["attempts"] = []
+        if not chunks:
+            m["outcome"] = "no_results"
+            return INSUFFICIENT_ANSWER, []
+        feedback = None
+        for number in (1, 2):
+            record = {"attempt": number}
+            m["attempts"].append(record)
+            raw = {}
+            if raw_trace is not None:
+                raw_trace.append(raw)
+            try:
+                with timed(record, "generation_ms"):
+                    raw["draft"] = self.llm.generate_answer(query, chunks, feedback)
+                with timed(record, "validation_ms"):
+                    draft = parse(Draft, raw["draft"])
+                    result, audit = bind(
+                        query, draft, chunks, self.settings.quotes_only
+                    )
+                with timed(record, "verification_ms"):
+                    raw["verdict"] = self.llm.verify(query, audit, chunks)
+                    assess(raw["verdict"], audit, record)
+                record["outcome"] = m["outcome"] = "accepted"
+                return result
+            except Reject as exc:
+                feedback = str(exc)
+                record["outcome"] = m["outcome"] = feedback
+                logging.getLogger(__name__).info(
+                    "Rejected attempt %s: %s", number, feedback
+                )
+                if feedback == "model_abstention":
+                    break
+            except Exception:
+                logging.getLogger(__name__).error(
+                    "Inference failure at attempt %s", number
+                )
+                raise
+            finally:
+                for key in ("generation_ms", "validation_ms", "verification_ms"):
+                    m[key] = round(m.get(key, 0) + record.get(key, 0), 3)
+        return INSUFFICIENT_ANSWER, []
+
+    def query(
+        self,
+        query,
+        progress_callback=None,
+        metrics=None,
+        *,
+        raw_trace=None,
+        use_cache=True,
+    ):
         start = perf_counter()
         key = " ".join(query.split())
         if progress_callback:
@@ -117,12 +137,13 @@ class RAG:
             raise RuntimeError("Restart the application after replacing data or index")
         digest = sha256(key.encode()).digest()
         with self.lock:
-            hit = digest in self.cache
+            hit = use_cache and digest in self.cache
             if hit:
                 result = self.cache[digest]
                 self.cache.move_to_end(digest)
         if not hit:
-            result, stages = self._answer(key, progress_callback)
+            result, stages = self._answer(key, progress_callback, raw_trace)
+        if not hit and use_cache and stages["outcome"] in ("direct", "accepted"):
             with self.lock:
                 self.cache[digest] = result
                 while len(self.cache) > self.settings.cache_size:

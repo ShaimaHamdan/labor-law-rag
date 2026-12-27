@@ -22,12 +22,13 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
-## Retrieval and answers
+## V2 retrieval and answers
 
-* Explicit article numbers use the title map in `src/article_numbers.json`. For example, `نص المادة ٨٠` returns the text directly. Article 79 and 79 مكرر have separate keys. Internal row IDs are not legal numbers.
-* Topic searches rank the corpus independently with Arabic BM25 and FAISS. Reciprocal rank fusion combines up to 15 results per list and returns five. General search skips entries marked ملغاة in the supplied data.
-* A new topic query normally makes one embedding request and one generation request. The response must include an in-range citation and an exact paragraph for each line. The application checks digits and displays the evidence with the full text available. Matching a quote cannot prove that a paraphrase is correct or complete.
-* Each process caches 32 answers and 128 query embeddings in memory. The local Flask endpoint accepts two concurrent queries per process and returns HTTP 429 when busy.
+1. Look up explicit article numbers using the title map, including separate keys for 79 and 79 مكرر. Direct text requests such as `نص المادة ٨٠` bypass inference.
+2. Retrieve topic candidates with FAISS. General searches exclude entries marked ملغاة in this snapshot. Set `retrieval_mode="hybrid"` to experiment with BM25 and reciprocal rank fusion. The default `adaptive` route can fall back to hybrid search if a calibrated `max_distance` rejects all dense matches and BM25 has hits. The threshold is off until calibrated.
+3. Ask Qwen for JSON claims and paragraph IDs. Python resolves those IDs to text in the retrieved records. Reject invalid IDs, copied instructions, question echoes and unsupported digits.
+4. A separate call to the same model checks each claim against its cited evidence and checks the answer for relevance and missing conditions. A failed check permits one corrective attempt. An empty list of claims is an explicit abstention and ends processing. Incomplete drafts never reach the UI.
+5. Only accepted and direct responses enter the 32-entry answer cache. Each process caches 128 query embeddings and serves two concurrent requests. A typical generated answer needs two chat calls and can require four with a retry. Measure the extra latency on your hardware.
 
 ## Installation & Setup
 
@@ -135,10 +136,20 @@ With Ollama running, compare the original retrieval pipeline, dense retrieval, h
 python -m evaluation.benchmark --mode baseline
 python -m evaluation.benchmark --mode dense
 python -m evaluation.benchmark --mode hybrid
+python -m evaluation.benchmark --mode adaptive
+python -m evaluation.benchmark --mode answers --quick --save-raw
 python -m evaluation.benchmark --mode answers
+python -m evaluation.benchmark --mode answers --answer-route hybrid
 ```
 
-Inspect `evaluation/<mode>.json` for ranked IDs, per-stage milliseconds where available, P50/P95/P99 and sequential throughput. The answers run includes six negative cases. Review generated answers against their sources manually. Compare topic cases separately from direct lookups. No model-backed performance gains have been measured here.
+The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v2.json`. The full default run writes `evaluation/answers_v2.json` and preserves V1 outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
+
+### Reading the reports
+
+- Startup probes are excluded from aggregate metrics. Check `initial_state` for model residency before interpreting the first call as cold. Rerun after a fresh Ollama start for a cold measurement. Timed cases bypass the answer cache. The embedding cache is cleared after warmup.
+- For answers, `found` and top-level ranking metrics measure citations. The nested `retrieval` metrics use candidates from that same request. Hit@1 and Precision@1 coincide with one returned position. The six negative controls contribute to abstention metrics only.
+- Each attempt records stage times and a reason, e.g. `model_abstention`, `invalid_draft`, `unknown_paragraph`, `unsupported_claim` or `incomplete`. Rejections count attempts. Outcomes count questions. Inspect both before attributing a failure to retrieval.
+- Faithfulness averages the fraction of supported statements per judged draft. Answer relevancy averages binary relevance decisions on those drafts, including rejected drafts and retries. Both are null without valid verdicts. These are self-assessments by the same model and require human review. Coverage, abstention and citation retrieval must be interpreted alongside them.
 
 ## Settings and updates
 

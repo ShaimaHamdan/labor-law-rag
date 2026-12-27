@@ -1,6 +1,9 @@
 """Run from repository root with python -m evaluation.benchmark."""
 
 import argparse, json, math
+from collections import Counter
+from dataclasses import replace
+from src.config import Settings
 from pathlib import Path
 from time import perf_counter
 import numpy as np
@@ -36,6 +39,8 @@ def score(gold, found):
     dcg = sum(1 / math.log2(i + 1) for i in hits)
     ideal = sum(1 / math.log2(i + 2) for i in range(min(len(gold), 5)))
     return {
+        "hit@1": int(1 in hits),
+        "precision@1": int(1 in hits),
         "recall@5": len(hits) / len(gold),
         "precision@5": len(hits) / 5,
         "mrr@5": 1 / hits[0] if hits else 0,
@@ -43,17 +48,101 @@ def score(gold, found):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--mode",
-        choices=["offline", "baseline", "dense", "hybrid", "answers"],
-        default="offline",
+def run_case(engine, mode, case, original=None, save_raw=False):
+    group, q, gold = case
+    metrics = {}
+    raw = [] if save_raw else None
+    start = perf_counter()
+    if mode == "answers":
+        answer, rows = engine.query(q, metrics=metrics, use_cache=False, raw_trace=raw)
+    elif mode == "baseline":
+        rows = original.retrieve(q, 5)
+    else:
+        rows = engine.retriever.retrieve(
+            q, 5, metrics=metrics, mode="bm25" if mode == "offline" else mode
+        )
+    ms = (perf_counter() - start) * 1000
+    ids = [TITLES[x["sequence"].strip(" :")] for x in rows]
+    row = dict(
+        group=group, question=q, gold=gold, found=ids, ms=round(ms, 5), stages=metrics
     )
-    mode = parser.parse_args().mode
-    engine = RAG()
+    if gold:
+        row.update(score(gold, ids))
+    if mode == "answers":
+        row.update(
+            answer=answer,
+            correct_abstention=(answer == INSUFFICIENT_ANSWER) == (not gold),
+        )
+        if gold:
+            row["retrieval"] = score(gold, metrics["retrieved"])
+        row["evidence"] = [
+            {
+                "article": x["article_number"],
+                "paragraphs": x.get("evidence", [x["text"]]),
+            }
+            for x in rows
+        ]
+        if save_raw:
+            row["raw"] = raw
+    return row
+
+
+def summarize(results):
+    summary = {}
+    for group in sorted({x["group"] for x in results}):
+        part = [x for x in results if x["group"] == group]
+        times = [x["ms"] for x in part]
+        stats = {
+            "n": len(part),
+            "sequential_qps": round(1000 / float(np.mean(times)), 2),
+        }
+        for p in (50, 95, 99):
+            stats[f"p{p}_ms"] = round(float(np.percentile(times, p)), 5)
+        for key in (*score(["1"], []), "correct_abstention"):
+            if key in part[0]:
+                stats[key] = round(float(np.mean([x[key] for x in part])), 4)
+        if "retrieval" in part[0]:
+            stats["retrieval"] = {
+                key: round(float(np.mean([x["retrieval"][key] for x in part])), 4)
+                for key in part[0]["retrieval"]
+            }
+        if "answer" in part[0]:
+            stats["outcomes"] = dict(Counter(x["stages"]["outcome"] for x in part))
+            attempts = [t for x in part for t in x["stages"].get("attempts", [])]
+            stats["rejections"] = dict(
+                Counter(t["outcome"] for t in attempts if t["outcome"] != "accepted")
+            )
+            stats["retries"] = sum(
+                len(x["stages"].get("attempts", [])) > 1 for x in part
+            )
+            judged = [t for t in attempts if "faithfulness" in t]
+            stats["judged_drafts"] = len(judged)
+            for key in ("faithfulness", "answer_relevancy"):
+                stats[key] = (
+                    round(float(np.mean([t[key] for t in judged])), 4)
+                    if judged
+                    else None
+                )
+        summary[group] = stats
+    return summary
+
+
+def quick_cases():
+    # Prior topic regressions, one ordinary lookup, one repealed entry and negatives.
+    topics = {"62", "69", "74", "76", "83", "95", "111", "113", "154", "84,85"}
+    for group, q, gold in cases():
+        if (
+            (group == "topic" and ",".join(gold) in topics)
+            or (group == "number" and gold[0] in ("80", "14"))
+            or (group == "negative" and q in ("ما هي عاصمة اليابان؟", "نص المادة ٩٩٩"))
+        ):
+            yield group, q, gold
+
+
+def benchmark(mode, engine, save_raw=False, quick=False):
     r = engine.retriever
     s = engine.settings
+    original = None
     if mode == "baseline":
         original = Original(
             r.vector_store,
@@ -63,54 +152,72 @@ def main():
             engine.llm,
             s.candidate_k,
         )
-    results = []
-    for group, q, gold in cases():
-        if group == "negative" and mode != "answers":
-            continue
-        metrics = {}
-        start = perf_counter()
-        if mode == "answers":
-            answer, rows = engine.query(q, metrics=metrics)
-        elif mode == "baseline":
-            rows = original.retrieve(q, 5)
-        else:
-            rows = r.retrieve(
-                q, 5, metrics=metrics, mode="bm25" if mode == "offline" else mode
+    startup = {}
+    if mode != "offline":
+        needed = {s.embedding_model}
+        if mode in ("baseline", "answers"):
+            needed.add(s.llm_model)
+        try:
+            loaded = {m.model for m in engine.llm.client.ps().models}
+            startup["initial_state"] = (
+                "cold"
+                if not needed & loaded
+                else ("resident" if needed <= loaded else "partial")
             )
-        ms = (perf_counter() - start) * 1000
-        ids = [TITLES[x["sequence"].strip(" :")] for x in rows]
-        row = dict(
-            group=group,
-            question=q,
-            gold=gold,
-            found=ids,
-            ms=round(ms, 4),
-            stages=metrics,
-        )
-        if gold:
-            row.update(score(gold, ids))
-        if mode == "answers":
-            row.update(
-                answer=answer,
-                correct_abstention=(answer == INSUFFICIENT_ANSWER) == (not gold),
-            )
-        results.append(row)
-    summary = {}
-    for group in sorted({x["group"] for x in results}):
-        part = [x for x in results if x["group"] == group]
-        times = [x["ms"] for x in part]
-        stats = {"n": len(part), "sequential_qps": round(1000 / np.mean(times), 2)}
-        for p in (50, 95, 99):
-            stats[f"p{p}_ms"] = round(float(np.percentile(times, p)), 4)
-        for key in ("recall@5", "precision@5", "mrr@5", "ndcg@5", "correct_abstention"):
-            if key in part[0]:
-                stats[key] = round(float(np.mean([x[key] for x in part])), 4)
-        summary[group] = stats
-    report = dict(mode=mode, summary=summary, results=results)
-    Path(__file__).with_name(mode + ".json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8"
+        except Exception:
+            startup["initial_state"] = "unknown"
+    probe = ("warmup", "ما مدة إجازة العامل السنوية وفق النظام؟", [])
+    for label in ("first_call_ms", "warm_call_ms"):
+        r.embed.cache_clear()
+        startup[label] = run_case(engine, mode, probe, original)["ms"]
+    r.embed.cache_clear()
+    results = [
+        run_case(engine, mode, case, original, save_raw)
+        for case in (quick_cases() if quick else cases())
+        if mode == "answers" or case[0] != "negative"
+    ]
+    return dict(
+        version=2,
+        quick=quick,
+        mode=mode,
+        answer_route=s.retrieval_mode,
+        startup=startup,
+        summary=summarize(results),
+        results=results,
     )
-    print(summary)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--mode",
+        choices=["offline", "baseline", "dense", "hybrid", "adaptive", "answers"],
+        default="offline",
+    )
+    parser.add_argument(
+        "--save-raw",
+        action="store_true",
+        help="Keep model drafts locally for diagnosis",
+    )
+    parser.add_argument(
+        "--answer-route", choices=["adaptive", "hybrid"], default="adaptive"
+    )
+    parser.add_argument(
+        "--quick", action="store_true", help="Prior regressions and control cases"
+    )
+    args = parser.parse_args()
+    engine = RAG(replace(Settings.from_root(), retrieval_mode=args.answer_route))
+    report = benchmark(args.mode, engine, args.save_raw, args.quick)
+    suffix = (
+        "_hybrid" if args.mode == "answers" and args.answer_route == "hybrid" else ""
+    )
+    if args.quick:
+        suffix += "_quick"
+    path = Path(__file__).with_name(args.mode + suffix + "_v2.json")
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
+    print(report["startup"])
+    print(report["summary"])
+    print(path)
 
 
 if __name__ == "__main__":

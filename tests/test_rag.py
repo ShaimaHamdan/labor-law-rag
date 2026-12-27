@@ -1,10 +1,11 @@
 import json, unittest, tempfile
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 import faiss
 import numpy as np
-from src.rag import RAG, validate
+from src.rag import RAG
+from src.evidence import Draft, bind, Reject, parse
 from src.llm import INSUFFICIENT_ANSWER
 from src.vector_store import FaissVectorStore
 from src.retriever import references, fuse
@@ -76,22 +77,28 @@ class Tests(unittest.TestCase):
     def test_hybrid(self):
         f = read_test_index(self.engine.settings.index_file)
         with patch.object(self.r, "embed", return_value=f.reconstruct_n(110, 1)):
-            rows = self.r.retrieve("إجازة سنوية", 5)
+            rows = self.r.retrieve("إجازة سنوية", 5, mode="hybrid")
         self.assertEqual(rows[0]["article_number"], "109")
 
     def test_citations(self):
         row = {"text": "عنوان\nالمهلة 5 أيام.", "sequence": "مثال"}
-        line = "المدة 5 أيام [المصدر 1] | المهلة 5 أيام."
-        self.assertEqual(validate(line, [row])[0], "المدة 5 أيام [المصدر 1]")
-        self.assertEqual(validate(line, [row], True)[0], "المهلة 5 أيام. [المصدر 1]")
-        for invalid in (
-            line.replace("1", "2"),
-            line.replace("5", "8", 1),
-            line + "!",
-            line + "\nغير موثق",
-            "[المصدر 1]",
-        ):
-            self.assertEqual(validate(invalid, [row]), (INSUFFICIENT_ANSWER, []))
+
+        def check(text, pid, quotes=False):
+            draft = parse(
+                Draft, json.dumps({"claims": [{"text": text, "paragraphs": [pid]}]})
+            )
+            return bind("كم المهلة؟", draft, [row], quotes)[0][0]
+
+        self.assertEqual(check("المدة 5 أيام", 1), "المدة 5 أيام [المصدر 1]")
+        self.assertEqual(check("المدة 5 أيام", 1, True), "المهلة 5 أيام. [المصدر 1]")
+        for text, pid in [
+            ("المدة 5 أيام", 2),
+            ("المدة 8 أيام", 1),
+            ("كم المهلة؟", 1),
+            ("شرح مختصر ودقيق", 1),
+        ]:
+            with self.assertRaises(Reject):
+                check(text, pid)
 
     def test_api(self):
         with app.test_client() as c:
@@ -110,20 +117,25 @@ class Tests(unittest.TestCase):
     def test_metric(self):
         self.assertEqual(score(["1", "2"], ["3", "1"])["recall@5"], 0.5)
 
-    def test_one_chat_per_topic(self):
+    def test_one_draft_and_verification_then_cache(self):
         model = RAG()
         row = model.retriever.rows[110]
         evidence = row["text"].splitlines()[1]
         vector = read_test_index(model.settings.index_file).reconstruct_n(110, 1)
         with patch.object(model.retriever, "embed", return_value=vector), patch.object(
-            model.llm, "_chat", return_value=f"إجازة سنوية [المصدر 1] | {evidence}"
+            model.llm,
+            "_chat",
+            side_effect=[
+                '{"claims":[{"text":"يستحق العامل إجازة سنوية","paragraphs":[1]}]}',
+                '{"supported":[true],"relevant":true,"complete":true}',
+            ],
         ) as chat:
             m = {}
             text, sources = model.query("إجازة سنوية", metrics=m)
             self.assertEqual(sources[0]["evidence"], [evidence])
             self.assertIn("faiss_ms", m)
             model.query("إجازة سنوية")
-            chat.assert_called_once()
+            self.assertEqual(chat.call_count, 2)
 
     def test_every_vector(self):
         f = read_test_index(self.engine.settings.index_file)
