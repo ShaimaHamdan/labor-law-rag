@@ -10,6 +10,23 @@ from .independent import audit_citations
 from .benchmark import run_case
 
 
+def article_80_probe(engine, corpus):
+    """Report a runtime-sensitive paraphrase separately from the excerpt cases."""
+    if engine.nli is None:
+        return None
+    premise = corpus["80"].splitlines()[2]
+    statement = "من حالات الاعتداء أن يعتدي العامل على مديره أثناء العمل أو بسببه."
+    score = engine.nli.entailment(premise, statement)
+    threshold = engine.settings.min_entailment
+    return dict(
+        article="80",
+        statement=statement,
+        score=score,
+        threshold=threshold,
+        meets_threshold=score > 0 and score >= threshold,
+    )
+
+
 def evaluate(engine):
     cases = Path(__file__).with_suffix(".tsv").read_text(encoding="utf8").splitlines()
     corpus = {x["article_number"]: x["text"] for x in engine.retriever.rows}
@@ -53,6 +70,7 @@ def evaluate(engine):
     return dict(
         version=6,
         local_pair_models=engine.nli is not None,
+        nli_probe=article_80_probe(engine, corpus),
         passed=sum(x["passed"] for x in results),
         total=len(results),
         results=results,
@@ -64,5 +82,10 @@ if __name__ == "__main__":
     path = Path(__file__).with_name("adversarial_v6.json")
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
     print(result["passed"], "/", result["total"], path)
+    if probe := result["nli_probe"]:
+        print(
+            f"Article 80 paraphrase (diagnostic only) score={probe['score']:.6f} "
+            f"threshold={probe['threshold']} meets_threshold={probe['meets_threshold']}"
+        )
     if result["passed"] != result["total"]:
         raise SystemExit(1)

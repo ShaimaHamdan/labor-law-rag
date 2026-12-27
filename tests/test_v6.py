@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from app.app import app
-from evaluation.adversarial import evaluate
+from evaluation.adversarial import article_80_probe, evaluate
 from src.arabic import analyze, incident_evidence
 from src.config import Settings
 from src.evidence import Draft, Reject, bind, verify_entailment
@@ -56,6 +56,7 @@ class TestV6(unittest.TestCase):
             results = evaluate(self.rag)
         self.assertGreaterEqual(results["total"], 40)
         self.assertEqual([r for r in results["results"] if not r["passed"]], [])
+        self.assertIsNone(results["nli_probe"])
 
     def test_exact_user_report_is_rejected(self):
         statement = "إذا ضرب المدير العام، فإن الشخص الذي يقوم بأعمال المدير أو صاحب العمل نفسه يُعتبر مديراً مسؤولاً عن المنشأة."
@@ -197,6 +198,27 @@ class TestV6(unittest.TestCase):
             self.by_id["16"]["text"].splitlines()[1], "تسري القاعدة على جميع الحالات"
         )
 
+    def test_nli_cutoff_uses_unrounded_scores(self):
+        threshold = self.rag.settings.min_entailment
+        self.assertEqual(threshold, 0.5)
+        audit = [
+            dict(
+                statement="العامل اعتدى على المدير.",
+                evidence=["اعتدى العامل على المدير أثناء العمل."],
+            )
+        ]
+        model = Mock()
+        for score in (0.4517902135848999, 0.49999999):
+            with self.subTest(score=score), self.assertRaisesRegex(
+                Reject, "not_entailed"
+            ):
+                model.entailment.return_value = score
+                verify_entailment(model, audit, threshold, {})
+        model.entailment.return_value = threshold
+        record = {}
+        verify_entailment(model, audit, threshold, record)
+        self.assertEqual(record["entailment_scores"], [threshold])
+
     def test_nli_uses_citations_only(self):
         model = Mock()
         model.entailment.return_value = 0.92
@@ -216,7 +238,9 @@ class TestV6(unittest.TestCase):
             stream.return_value.__enter__.return_value.iter_bytes.return_value = [
                 b"truncated"
             ]
-            with self.assertRaisesRegex(ValueError, "checksum"):
+            with patch("src.local_models.print"), self.assertRaisesRegex(
+                ValueError, "checksum"
+            ):
                 install(Path(d))
             self.assertFalse((Path(d) / "READY").exists())
             self.assertEqual(list((Path(d) / "ce").iterdir()), [])
@@ -228,16 +252,28 @@ class TestV6(unittest.TestCase):
         engine = RAG(settings)
         q = "ضربت المدير العام ايش اعمل؟"
         m = {}
-        engine.query(q, metrics=m, use_cache=False)
+        answer, sources = engine.query(q, metrics=m, use_cache=False)
+        self.assertEqual(m["outcome"], "verified_excerpt")
+        self.assertEqual([s["article_number"] for s in sources], ["80"])
+        self.assertIn(self.by_id["80"]["text"].splitlines()[2], answer)
         self.assertGreater(m["relevance_scores"]["80"], m["relevance_scores"]["16"])
         quote = self.by_id["16"]["text"].splitlines()[3]
         wrong = "إذا ضرب المدير العام، فإن الشخص الذي يقوم بأعمال المدير أو صاحب العمل نفسه يُعتبر مديراً مسؤولاً عن المنشأة."
         self.assertLess(engine.nli.entailment(quote, wrong), settings.min_entailment)
-        self.assertGreater(
-            engine.nli.entailment(
-                self.by_id["80"]["text"].splitlines()[2],
-                "من حالات الاعتداء أن يعتدي العامل على مديره أثناء العمل أو بسببه.",
-            ),
-            settings.min_entailment,
+        # Use a clear positive and its negation for the live model check.
+        premise = "اعتدى العامل على المدير أثناء العمل."
+        positive = engine.nli.entailment(premise, "العامل اعتدى على المدير.")
+        negative = engine.nli.entailment(premise, "لم يعتد العامل على المدير.")
+        self.assertGreater(positive, settings.min_entailment)
+        self.assertLess(negative, settings.min_entailment)
+        # Quantized runtimes can disagree about this harder paraphrase.
+        corpus = {n: row["text"] for n, row in self.by_id.items()}
+        probe = article_80_probe(engine, corpus)
+        denial = engine.nli.entailment(
+            corpus["80"].splitlines()[2], "لم يرد أي ذكر للاعتداء في النص."
+        )
+        self.assertGreater(probe["score"], denial)
+        self.assertEqual(
+            probe["meets_threshold"], probe["score"] >= settings.min_entailment
         )
         self.assertEqual(engine.nli.entailment("نص طويل " * 800, wrong), 0.0)

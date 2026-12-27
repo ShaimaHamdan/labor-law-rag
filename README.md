@@ -150,6 +150,8 @@ python -m evaluation.benchmark --mode offline
 
 The adversarial suite checks 48 development cases. It covers role reversals, Arabic dialect, denials, accusations, unrelated uses of the verb, missing context and conflicting instructions. It saves `evaluation/adversarial_v6.json` and exits with an error on any failure. Ordinary-language controls test intent classification only. A passing result does not establish accuracy on unseen questions.
 
+The live smoke test verifies the returned article and quotation, checks a clear Arabic statement and its negation, and rejects the unrelated article 16 claim. The harder article 80 paraphrase must score above a denial, but its score can cross the 0.50 cutoff with different ONNX optimizations. The adversarial command prints this score separately and saves it in `nli_probe`. A value of `meets_threshold=false` means the NLI check would reject that paraphrase. The incident response quotes the source directly. The diagnostic is separate from the 48 cases.
+
 The model smoke test is skipped on a lightweight installation. Check `local_pair_models` in a V6 report to confirm whether the local weights were active. Diagnostic fields include `legal_intent`, `actor`, `target`, `incident_status`, `relevance_scores`, `low_confidence` and per-attempt `entailment_scores`. A null entailment score denotes a full quotation. `verified_excerpt` indicates an extractive response and `clarification` indicates a request for more information.
 
 The offline run on the supplied corpus produced the following results.
