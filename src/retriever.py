@@ -7,6 +7,7 @@ from time import perf_counter
 from contextlib import contextmanager
 
 from rank_bm25 import BM25Okapi
+from .embedding import profile_embedding
 
 TITLES = json.loads(
     Path(__file__).with_name("article_numbers.json").read_text(encoding="utf8")
@@ -118,7 +119,7 @@ class Retriever:
         with timed(m, "bm25_ms"):
             sparse = (
                 self.lexical(query)
-                if mode in ("hybrid", "bm25") or (self.rewrite and mode=="adaptive")
+                if mode in ("hybrid", "bm25") or (self.rewrite and mode == "adaptive")
                 else []
             )
         if mode == "bm25":
@@ -127,7 +128,7 @@ class Retriever:
         if self.rewrite and not sparse and mode != "dense":
             with timed(m, "rewrite_ms"):
                 q = self.query_normalizer.normalize(query) or query
-        with timed(m, "embedding_ms"):
+        with timed(m, "embedding_ms"), profile_embedding(m):
             v = self.embed(q)
         if progress_callback:
             progress_callback(35)
@@ -148,7 +149,7 @@ class Retriever:
             m["route"] = "dense"
             if not dense and self.max_distance is not None:
                 m["route"] = "hybrid_fallback"
-                with timed(m,"fallback_bm25_ms"):
+                with timed(m, "fallback_bm25_ms"):
                     sparse = self.lexical(query)
                 dense = (
                     [

@@ -12,7 +12,8 @@ from .retriever import Retriever, timed
 from .vector_store import FaissVectorStore
 
 
-from .evidence import Draft, Reject, parse, bind, assess
+from .context import ContextPlanner, CLAIM_LIMITS, intent
+from .evidence import Draft, Reject, parse, bind, assess, signature
 
 
 class RAG:
@@ -27,6 +28,7 @@ class RAG:
             self.llm,
             s.candidate_k,
         )
+        self.planner = ContextPlanner(r.rows)
         r.rewrite = s.rewrite
         r.max_distance = s.max_distance
         if s.reranker_path:
@@ -52,6 +54,14 @@ class RAG:
                 metrics=m,
                 mode=self.settings.retrieval_mode,
                 progress_callback=progress_callback,
+            )
+        with timed(m, "context_ms"):
+            chunks = self.planner.select(
+                query,
+                chunks,
+                m,
+                allow_supplement=self.settings.retrieval_mode == "adaptive"
+                and self.settings.max_distance is None,
             )
         m["retrieved"] = [x["article_number"] for x in chunks]
         if chunks and (
@@ -83,9 +93,12 @@ class RAG:
             m["outcome"] = "no_results"
             return INSUFFICIENT_ANSWER, []
         feedback = None
+        previous = None
+        limit = CLAIM_LIMITS[intent(query)]
         for number in (1, 2):
             record = {"attempt": number}
             m["attempts"].append(record)
+            draft = None
             raw = {}
             if raw_trace is not None:
                 raw_trace.append(raw)
@@ -94,21 +107,48 @@ class RAG:
                     raw["draft"] = self.llm.generate_answer(query, chunks, feedback)
                 with timed(record, "validation_ms"):
                     draft = parse(Draft, raw["draft"])
+                    if previous and signature(draft) == previous:
+                        raise Reject("duplicate_retry")
+                    if len(draft.claims) > limit:
+                        raise Reject("excess_claims")
                     result, audit = bind(
                         query, draft, chunks, self.settings.quotes_only
                     )
                 with timed(record, "verification_ms"):
                     raw["verdict"] = self.llm.verify(query, audit, chunks)
-                    assess(raw["verdict"], audit, record)
+                    keep = assess(raw["verdict"], audit, record)
+                    if record["dropped"]:
+                        filtered = Draft(claims=[draft.claims[i] for i in keep])
+                        if previous and signature(filtered) == previous:
+                            raise Reject("duplicate_retry")
+                        result, _ = bind(
+                            query, filtered, chunks, self.settings.quotes_only
+                        )
+                    record["returned_claims"] = len(keep)
                 record["outcome"] = m["outcome"] = "accepted"
                 return result
             except Reject as exc:
-                feedback = str(exc)
-                record["outcome"] = m["outcome"] = feedback
+                reason = str(exc)
+                record["outcome"] = m["outcome"] = reason
+                feedback = {"reason": reason, "claim_limit": limit}
+                if draft is not None:
+                    previous = signature(draft)
+                    feedback["prior_claims"] = draft.model_dump()["claims"]
+                    feedback["remove_or_repair"] = record.get("dropped", [])
+                    feedback["unsupported"] = [
+                        i + 1
+                        for i, ok in enumerate(record.get("supported", []))
+                        if not ok
+                    ]
+                    feedback["off_topic"] = [
+                        i + 1
+                        for i, ok in enumerate(record.get("on_topic", []))
+                        if not ok
+                    ]
                 logging.getLogger(__name__).info(
-                    "Rejected attempt %s: %s", number, feedback
+                    "Rejected attempt %s: %s", number, reason
                 )
-                if feedback == "model_abstention":
+                if reason == "model_abstention":
                     break
             except Exception:
                 logging.getLogger(__name__).error(

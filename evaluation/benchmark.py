@@ -61,6 +61,10 @@ def run_case(engine, mode, case, original=None, save_raw=False):
         rows = engine.retriever.retrieve(
             q, 5, metrics=metrics, mode="bm25" if mode == "offline" else mode
         )
+        if mode == "adaptive":
+            rows = engine.planner.select(
+                q, rows, metrics, allow_supplement=engine.settings.max_distance is None
+            )
     ms = (perf_counter() - start) * 1000
     ids = [TITLES[x["sequence"].strip(" :")] for x in rows]
     row = dict(
@@ -78,6 +82,7 @@ def run_case(engine, mode, case, original=None, save_raw=False):
         row["evidence"] = [
             {
                 "article": x["article_number"],
+                "citation": x["citation"],
                 "paragraphs": x.get("evidence", [x["text"]]),
             }
             for x in rows
@@ -106,6 +111,38 @@ def summarize(results):
                 key: round(float(np.mean([x["retrieval"][key] for x in part])), 4)
                 for key in part[0]["retrieval"]
             }
+        profile = [
+            x["stages"]["embedding_profile"]
+            for x in part
+            if "embedding_profile" in x["stages"]
+        ]
+        if profile:
+            stats["embedding_cache_hits"] = sum(p["cache_hit"] for p in profile)
+            cold = [p for p in profile if not p["cache_hit"]]
+            stats["embedding_calls"] = len(cold)
+            for unit in (
+                "client_ms",
+                "load_ms",
+                "total_ms",
+                "prompt_eval_ms",
+                "outside_server_ms",
+            ):
+                values = [p[unit] for p in cold if unit in p]
+                if values:
+                    stats["embedding_" + unit + "_p95"] = round(
+                        float(np.percentile(values, 95)), 3
+                    )
+        contexts = [x["stages"] for x in part if "context_articles" in x["stages"]]
+        if contexts:
+            stats["mean_context_k"] = round(
+                float(np.mean([len(t["context_articles"]) for t in contexts])), 2
+            )
+            original = sum(t["candidate_chars"] for t in contexts)
+            stats["context_char_reduction"] = (
+                round(1 - sum(t["context_chars"] for t in contexts) / original, 4)
+                if original
+                else None
+            )
         if "answer" in part[0]:
             stats["outcomes"] = dict(Counter(x["stages"]["outcome"] for x in part))
             attempts = [t for x in part for t in x["stages"].get("attempts", [])]
@@ -117,6 +154,28 @@ def summarize(results):
             )
             judged = [t for t in attempts if "faithfulness" in t]
             stats["judged_drafts"] = len(judged)
+            stats["duplicate_retries_blocked"] = stats["rejections"].get(
+                "duplicate_retry", 0
+            )
+            stats["filtered_claims"] = sum(
+                len(t.get("dropped", []))
+                for t in attempts
+                if t["outcome"] == "accepted"
+            )
+            citations = sum(len(set(x["found"])) for x in part)
+            stats["reference_citation_precision"] = (
+                round(
+                    sum(len(set(x["found"]) & set(x["gold"])) for x in part)
+                    / citations,
+                    4,
+                )
+                if citations
+                else None
+            )
+            stats["response_coverage"] = round(
+                sum(bool(x["found"]) for x in part) / len(part), 4
+            )
+            stats["evaluation_source"] = "generator_self_review"
             for key in ("faithfulness", "answer_relevancy"):
                 stats[key] = (
                     round(float(np.mean([t[key] for t in judged])), 4)
@@ -177,7 +236,8 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         if mode == "answers" or case[0] != "negative"
     ]
     return dict(
-        version=2,
+        version=3,
+        generator=s.llm_model,
         quick=quick,
         mode=mode,
         answer_route=s.retrieval_mode,
@@ -213,7 +273,7 @@ def main():
     )
     if args.quick:
         suffix += "_quick"
-    path = Path(__file__).with_name(args.mode + suffix + "_v2.json")
+    path = Path(__file__).with_name(args.mode + suffix + "_v3.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["startup"])
     print(report["summary"])
