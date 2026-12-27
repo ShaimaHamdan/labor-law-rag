@@ -22,13 +22,13 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
-## V3 retrieval and answers
+## V4 retrieval and answers
 
 1. Look up explicit article numbers from the title map. Standalone text requests bypass inference. Numbered records remain intact.
 2. Use exact FAISS search by default. Classify Arabic topic questions with local rules. Keep two candidate articles for focused questions or definitions, three for explanations, alternatives or lists, and four for multi-part questions. A distinctive Arabic term with only one matching document can add one article to the adaptive route. This is a heuristic and can add noise. Check `candidate_articles`, `context_articles` and `lexical_addition` when diagnosing retrieval.
 3. For long definition lists with a matching heading, retain the introduction and the complete entry. The UI can still display the original article. Whole provisions remain available for other topics.
 4. Generate concise JSON claims tied to paragraph IDs. Python extracts quotations and checks the references, numbers, repeated questions and copied instructions. A separate call to the generator labels support and relevance for each claim. Only retain a filtered answer if the reviewer considers the remaining statements complete. Rebuild citations using only retained claims.
-5. An explicit abstention ends processing. Other failures permit one correction with the previous claims and rejection details. Repeating the same normalized claims, even with different citation numbers or a different order, stops the retry before another model vote. The check cannot detect arbitrary paraphrases.
+5. Each draft gets a schema with exactly one required decision per claim ID. Review order can vary. Missing, extra and duplicate keys fail validation. There is one shared correction budget. A malformed review retries verification alone, preserving the draft. An incomplete answer with dropped claims retains the supported, relevant statements and requests a patch. The combined answer must pass another full review. An explicit abstention ends processing. Repeating the same normalized claims, even with different citation numbers or a different order, stops the retry before another model vote. The check cannot detect arbitrary paraphrases.
 6. Only accepted and direct responses enter the 32-entry answer cache. Each process caches 128 embeddings and serves two concurrent requests. A generated answer normally takes two chat calls, with up to four when retrying.
 
 The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciprocal rank fusion. When a distance cutoff is enabled, adaptive retrieval skips the distinctive-term supplement and can fall back to hybrid search when all dense hits miss the cutoff and BM25 has hits.
@@ -145,7 +145,21 @@ python -m evaluation.benchmark --mode answers
 python -m evaluation.benchmark --mode answers --answer-route hybrid
 ```
 
-The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v3.json`. The full default run writes `evaluation/answers_v3.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
+The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v4.json`. The full default run writes `evaluation/answers_v4.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
+
+### V4 timing and model comparisons
+
+Start with the default Qwen model and host for a comparable run. The answer budget varies by intent from 256 tokens for focused requests to 1,280 for lists. Look at `length_stops` before tightening budgets. Output token counts and generation rates are recorded separately for drafts and reviews when provided by Ollama. The `verification_only_retries` counter excludes draft regeneration.
+
+These optional commands isolate local connection and model differences.
+
+```cmd
+python -m evaluation.connection
+python -m evaluation.benchmark --mode answers --quick --ipv4
+python -m evaluation.benchmark --mode answers --quick --model MODEL_TAG
+```
+
+The connection probe alternates host order for 70 matched pairs after priming both clients. It checks vector consistency and writes `evaluation/connection_v4.json`. It measures embeddings in isolation. The default endpoint remains localhost. Use the IPv4 run to compare full requests. Replace MODEL_TAG with another installed, local, structured-output-capable Ollama chat tag. Changing this flag changes both the writer and its internal reviewer. Compare final answers with the same independent reviewer. Separate output filenames preserve the default run.
 
 ### Reading the reports
 
@@ -172,7 +186,7 @@ The replay uses saved candidate IDs and the current corpus. It cannot measure ne
 After timing, choose a locally installed Arabic-capable chat model distinct from the generator. Replace `MODEL_TAG` with its exact tag from `ollama list`. No model is downloaded by this command.
 
 ```cmd
-python -m evaluation.independent evaluation/answers_quick_v3.json --judge MODEL_TAG
+python -m evaluation.independent evaluation/answers_quick_v4.json --judge MODEL_TAG
 ```
 
 The command checks that the installed tags have different digests. It writes a separate `_review.json` beside the input. The reviewer sees the question, final answer, citations and reference texts without prior verdicts or drafts. It scores answered topics only and reports abstentions separately. A different digest does not guarantee independent errors. Have a qualified reviewer assess high-impact decisions.

@@ -32,8 +32,8 @@ def check_models(generator, judge, models):
 
 
 def evaluate(report, judge, corpus):
-    if report.get("version") != 3 or report.get("mode") != "answers":
-        raise ValueError("Use a V3 answers report")
+    if report.get("version") not in (3, 4) or report.get("mode") != "answers":
+        raise ValueError("Use a V3 or V4 answers report")
     digest = check_models(report["generator"], judge.model, judge.client.list().models)
     rows = []
     for item in report["results"]:

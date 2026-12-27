@@ -127,7 +127,7 @@ class Tests(unittest.TestCase):
             "_chat",
             side_effect=[
                 '{"claims":[{"text":"يستحق العامل إجازة سنوية","paragraphs":[1]}]}',
-                '{"supported":[true],"on_topic":[true],"complete":true}',
+                '{"claim_1":{"supported":true,"on_topic":true},"complete":true}',
             ],
         ) as chat:
             m = {}

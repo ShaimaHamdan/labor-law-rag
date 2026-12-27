@@ -20,7 +20,7 @@ D = json.dumps(
         ]
     }
 )
-V = json.dumps({"supported": [True], "on_topic": [True], "complete": True})
+V = json.dumps({"claim_1": {"supported": True, "on_topic": True}, "complete": True})
 
 
 class V2Tests(unittest.TestCase):
@@ -73,14 +73,16 @@ class V2Tests(unittest.TestCase):
             ("unsupported_claim", V.replace("true", "false", 1)),
             (
                 "irrelevant",
-                json.dumps(dict(supported=[True], on_topic=[False], complete=True)),
+                json.dumps(
+                    dict(claim_1=dict(supported=True, on_topic=False), complete=True)
+                ),
             ),
             (
                 "incomplete",
-                json.dumps(dict(supported=[True], on_topic=[True], complete=False)),
+                json.dumps(
+                    dict(claim_1=dict(supported=True, on_topic=True), complete=False)
+                ),
             ),
-            ("invalid_verdict", "{}"),
-            ("verdict_count", V.replace("[true]", "[]")),
         ]:
             m = {}
             with patch.object(
