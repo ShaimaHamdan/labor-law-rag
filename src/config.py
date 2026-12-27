@@ -13,8 +13,12 @@ class Settings:
     ollama_host: str = "http://localhost:11434"
     top_k: int = 5
     candidate_k: int = 15
-    max_output_tokens: int = 384
+    max_output_tokens: int = 768
     cache_size: int = 32
+    quotes_only: bool = False
+    rewrite: bool = False
+    max_distance: float | None = None
+    reranker_path: str | None = None
 
     @classmethod
     def from_root(cls, project_root: Path | None = None):

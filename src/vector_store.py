@@ -1,58 +1,65 @@
 import faiss
 import numpy as np
-import os
-import shutil
-import tempfile
+from threading import Lock
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 class FaissVectorStore:
     def __init__(self, index_file):
-        self.index_file = index_file
+        self.index_file = Path(index_file)
         self._index = None
+        self.lock = Lock()
 
-    def save(self, vectors):
-        vectors = np.array(vectors).astype("float32")
-        if vectors.ndim != 2 or not vectors.shape[0] or not vectors.shape[1]:
-            raise ValueError("Cannot build a FAISS index without embedding vectors.")
-        index = faiss.IndexFlatL2(vectors.shape[1])
-        index.add(vectors)
+    def save(self, vectors, kind="flat"):
+        self.build([vectors], kind)
 
-        temporary_path = self._temporary_path()
+    def build(self, batches, kind="flat"):
+        if kind not in ("flat", "hnsw"):
+            raise ValueError("Invalid index type")
+        index = None
+        for batch in batches:
+            vectors = np.ascontiguousarray(batch, dtype=np.float32)
+            if vectors.ndim != 2 or not vectors.size or not np.isfinite(vectors).all():
+                raise ValueError("Invalid embedding batch")
+            if index is None:
+                d = vectors.shape[1]
+                if kind == "hnsw":
+                    index = faiss.IndexHNSWFlat(d, 32)
+                    index.hnsw.efConstruction = 200
+                    index.hnsw.efSearch = 64
+                else:
+                    index = faiss.IndexFlatL2(d)
+            if vectors.shape[1] != index.d:
+                raise ValueError("Dimension mismatch")
+            index.add(vectors)
+        if index is None:
+            raise ValueError("Empty corpus")
+        with NamedTemporaryFile(dir=self.index_file.parent, delete=False) as f:
+            temp = Path(f.name)
         try:
-            faiss.write_index(index, temporary_path)
-            shutil.copyfile(temporary_path, self.index_file)
+            with temp.open("wb") as output:
+                writer = faiss.PyCallbackIOWriter(output.write)
+                faiss.write_index(index, writer)
+            with self.lock:
+                temp.replace(self.index_file)
+                self._index = index
         finally:
-            self._remove_temporary_path(temporary_path)
+            temp.unlink(missing_ok=True)
 
-    def search(self, vector, k: int):
-        if vector.ndim != 2 or not vector.shape[0] or not vector.shape[1]:
-            raise ValueError("Cannot search FAISS with an empty query vector.")
-
-        if self._index is None:
-            if not self.index_file.exists():
-                raise FileNotFoundError(
-                    f"FAISS index not found: {self.index_file}. "
-                    "Run build_faiss.py first."
-                )
-
-            temporary_path = self._temporary_path()
-            try:
-                shutil.copyfile(self.index_file, temporary_path)
-                self._index = faiss.read_index(temporary_path)
-            finally:
-                self._remove_temporary_path(temporary_path)
-
-        return self._index.search(vector, k)
-
-    @staticmethod
-    def _temporary_path():
-        descriptor, path = tempfile.mkstemp(suffix=".bin")
-        os.close(descriptor)
-        return path
-
-    @staticmethod
-    def _remove_temporary_path(path):
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+    def search(self, vector, k, expected_count=None):
+        with self.lock:
+            if self._index is None:
+                with self.index_file.open("rb") as f:
+                    self._index = faiss.read_index(faiss.PyCallbackIOReader(f.read))
+            index = self._index
+        if expected_count is not None and expected_count != index.ntotal:
+            raise ValueError("Metadata and FAISS counts differ")
+        if (
+            vector.ndim != 2
+            or not vector.size
+            or vector.shape[1] != index.d
+            or not np.isfinite(vector).all()
+        ):
+            raise ValueError("Invalid query embedding")
+        return index.search(vector, k)

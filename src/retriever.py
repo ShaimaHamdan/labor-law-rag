@@ -1,61 +1,150 @@
+import json
 import re
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+from time import perf_counter
+from contextlib import contextmanager
+
+from rank_bm25 import BM25Okapi
+
+TITLES = json.loads(
+    Path(__file__).with_name("article_numbers.json").read_text(encoding="utf8")
+)
+REF = re.compile(
+    r"(?:الماد(?:ة|ه|تين|تان)|ماد[ةه])\s*(?:رقم\s*)?[(（]?\s*(\d+)\s*[)）]?\s*(مكرر)?"
+)
+MORE = re.compile(r"\s*(?:و|،|,)\s*[(]?\s*(\d+)\s*[)]?\s*(مكرر)?")
+STOP = set("من في علي الي ما كم كيف هل متي اذا و عن ان او لي نظام العمل الماده".split())
 
 
-ARABIC_STOPWORDS = {
-    "في", "من", "على", "عن", "إلى", "الى", "هل", "ما", "متى", "كيف",
-    "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "هل", "يكون", "تكون",
-}
+def clean(s):
+    return re.sub(r"[\u064b-\u065fـٰ]", "", s).translate(
+        str.maketrans("أإآىة", "ااايه")
+    )
 
 
-def _terms(text):
-    words = re.findall(r"[\w\u0600-\u06ff]+", text.lower())
-    return {word for word in words if len(word) >= 3 and word not in ARABIC_STOPWORDS}
+def terms(s):
+    words = re.findall(r"[\w]+", clean(s).lower())
+    return [
+        w
+        for w in (re.sub(r"^و?ال(?=.{3})", "", word) for word in words)
+        if w not in STOP and len(w) > 1
+    ]
+
+
+def references(query):
+    keys = []
+    q = clean(query)
+    for m in REF.finditer(q):
+        while m:
+            keys.append(str(int(m[1])) + (" مكرر" if m[2] else ""))
+            m = MORE.match(q, m.end())
+    return list(dict.fromkeys(keys))
+
+
+@contextmanager
+def timed(metrics, name):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        metrics[name] = round((perf_counter() - start) * 1000, 3)
+
+
+def fuse(*rankings):
+    scores = Counter()
+    for ids in rankings:
+        for rank, i in enumerate(ids, 1):
+            scores[i] += 1 / (60 + rank)
+    return [i for i, _ in scores.most_common()]
 
 
 class Retriever:
-    def __init__(self, vector_store, metadata_loader, embedder, query_normalizer, selector, candidate_k=15):
+    def __init__(
+        self,
+        vector_store,
+        metadata_loader,
+        embedder,
+        query_normalizer,
+        selector,
+        candidate_k=15,
+    ):
         self.vector_store = vector_store
-        self.metadata_loader = metadata_loader
-        self.embedder = embedder
         self.query_normalizer = query_normalizer
         self.selector = selector
         self.candidate_k = candidate_k
+        self.embed = lru_cache(maxsize=128)(
+            lambda q: embedder.as_vector(embedder.embed(q))
+        )
+        self.rows = []
+        self.lookup = {}
+        for item in metadata_loader.load():
+            n = TITLES.get(item["sequence"].strip(" :"))
+            if not n or n in self.lookup:
+                raise ValueError(
+                    "Review src/article_numbers.json for " + item["sequence"]
+                )
+            self.lookup[n] = len(self.rows)
+            self.rows.append(
+                dict(
+                    item,
+                    article_number=n,
+                    repealed="(ملغاه)" in clean(item["text"]).replace(" ", ""),
+                )
+            )
+        self.bm = BM25Okapi([terms(x["text"]) for x in self.rows])
+        self.max_distance = None
+        self.rewrite = False
+        self.reranker = None
 
-    def retrieve(self, query, k, progress_callback=None):
-        print(f"\nOriginal query: {query}")
-        search_query = (self.query_normalizer.normalize(query) or query).strip()
-        if not search_query:
-            print("No usable search query was produced.")
-            return []
-        print(f"Search query: {search_query}")
-        print(f"Retrieving top {k} articles from {self.candidate_k} candidates...")
+    def lexical(self, q):
+        scores = self.bm.get_scores(terms(q))
+        return [
+            int(i)
+            for i in (-scores).argsort(kind="stable")
+            if scores[i] > 0 and not self.rows[i]["repealed"]
+        ][: self.candidate_k]
 
-        metadata = self.metadata_loader.load()
-        vector = self.embedder.as_vector(self.embedder.embed(search_query))
-        candidate_k = max(k, self.candidate_k)
-        distances, indices = self.vector_store.search(vector, candidate_k)
-
-        chunks = []
-        query_terms = _terms(search_query)
-        result_indices = indices[0] if len(indices) else []
-        result_distances = distances[0] if len(distances) else []
-        for rank, index in enumerate(result_indices):
-            if index == -1:
-                continue
-            if index >= len(metadata) or rank >= len(result_distances):
-                continue
-            item = metadata[index].copy()
-            item["rank"] = rank + 1
-            item["distance"] = float(distances[0][rank])
-            item["lexical_score"] = len(query_terms & _terms(item["text"]))
-            chunks.append(item)
-
-        chunks.sort(key=lambda item: (-item["lexical_score"], item["distance"]))
-        chunks = chunks[:k]
+    def retrieve(self, query, k, progress_callback=None, metrics=None, mode="hybrid"):
+        m = {} if metrics is None else metrics
+        refs = references(query)
+        if refs and mode != "dense":
+            m["route"] = "number"
+            if len(refs) > k or any(n not in self.lookup for n in refs):
+                return []
+            return [self.rows[self.lookup[n]].copy() for n in refs]
+        m["route"] = mode
+        with timed(m, "bm25_ms"):
+            sparse = self.lexical(query) if mode != "dense" else []
+        if mode == "bm25":
+            return [self.rows[i].copy() for i in sparse[:k]]
+        q = query
+        if self.rewrite and not sparse:
+            with timed(m, "rewrite_ms"):
+                q = self.query_normalizer.normalize(query) or query
+        with timed(m, "embedding_ms"):
+            v = self.embed(q)
         if progress_callback:
             progress_callback(35)
-        selected_chunks = self.selector.select(search_query, chunks)
-        print(f"Selected {len(selected_chunks)} relevant articles.")
+        with timed(m, "faiss_ms"):
+            distances, indices = self.vector_store.search(
+                v, max(k, self.candidate_k), len(self.rows)
+            )
+            dense = [
+                int(i)
+                for d, i in zip(distances[0], indices[0])
+                if i >= 0
+                and not self.rows[i]["repealed"]
+                and (self.max_distance is None or d <= self.max_distance)
+            ]
+        ids = fuse(dense, sparse)
+        if self.reranker and ids:
+            with timed(m, "rerank_ms"):
+                scores = self.reranker.predict(
+                    [(query, self.rows[i]["text"]) for i in ids]
+                )
+                ids = [i for _, i in sorted(zip(scores, ids), reverse=True)]
         if progress_callback:
             progress_callback(60)
-        return selected_chunks
+        return [self.rows[i].copy() for i in ids[:k]]

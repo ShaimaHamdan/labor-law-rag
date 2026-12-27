@@ -22,70 +22,12 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
-## System Architecture
+## Retrieval and answers
 
-The application follows a Retrieval-Augmented Generation workflow:
-
-1. **Document Preparation:** Legal articles are collected, cleaned, and structured.
-2. **Text Chunking:** Documents are divided into smaller text segments to improve retrieval.
-3. **Embedding Generation:** Qwen embedding models convert text chunks into vector representations.
-4. **Vector Indexing:** FAISS stores and indexes embeddings for efficient similarity search.
-5. **Query Processing:** User questions are processed and converted into embeddings.
-6. **Context Retrieval:** Relevant legal passages are retrieved from the vector index.
-7. **Answer Generation:** A locally hosted LLM uses the retrieved context to generate an Arabic response.
-
-### RAG Workflow
-
-```mermaid
-flowchart TD
-    A[Saudi Labor Law Documents] --> B[Text Processing]
-    B --> C[Document Chunking]
-    C --> D[Qwen Embeddings]
-    D --> E[FAISS Vector Index]
-
-    F[User Question in Arabic] --> G[Query Processing]
-    G --> H[Semantic Retrieval]
-    E --> H
-    H --> I[Relevant Legal Context]
-    I --> J[Ollama - Qwen LLM]
-    J --> K[Arabic Answer with Supporting Evidence]
-```
-
-## Technology Stack
-
-| Component | Technology |
-|---|---|
-| Programming Language | Python |
-| RAG Framework | Retrieval-Augmented Generation |
-| Language Model | Qwen 3 (8B) |
-| Embedding Model | Qwen3-Embedding (0.6B) |
-| Vector Database / Index | FAISS |
-| Local Model Runtime | Ollama |
-| Backend | Flask |
-| Interface | HTML, CSS, JavaScript |
-
-## Project Structure
-
-```text
-labor-law-rag/
-│
-├── app/                  # Application interface and web components
-│
-├── segment/              # Document segmentation and related resources
-│
-├── src/                  # Core application modules
-│
-├── build_faiss.py        # FAISS index construction
-├── generateJSONL.py      # Dataset preparation and JSONL generation
-├── rag_query.py          # RAG query execution
-│
-├── chunks.jsonl          # Processed document chunks
-├── metadata.jsonl        # Document metadata
-├── faiss_index.bin       # FAISS vector index
-│
-├── requirements.txt      # Python dependencies
-└── README.md
-```
+* Explicit article numbers use the title map in `src/article_numbers.json`. For example, `نص المادة ٨٠` returns the text directly. Article 79 and 79 مكرر have separate keys. Internal row IDs are not legal numbers.
+* Topic searches rank the corpus independently with Arabic BM25 and FAISS. Reciprocal rank fusion combines up to 15 results per list and returns five. General search skips entries marked ملغاة in the supplied data.
+* A new topic query normally makes one embedding request and one generation request. The response must include an in-range citation and an exact paragraph for each line. The application checks digits and displays the evidence with the full text available. Matching a quote cannot prove that a paraphrase is correct or complete.
+* Each process caches 32 answers and 128 query embeddings in memory. The local Flask endpoint accepts two concurrent queries per process and returns HTTP 429 when busy.
 
 ## Installation & Setup
 
@@ -137,7 +79,11 @@ Ensure Ollama is running before starting the application.
 
 ### 5. Run the Application
 
-Run the Flask application using its configured entry point.
+```bash
+python app/app.py
+```
+
+Open [the local interface](http://127.0.0.1:5000). To test the supplied data without a model server, run `python rag_query.py "نص المادة ٨٠"`.
 
 The application requires the processed document data, FAISS index, and locally available Ollama models.
 
@@ -165,13 +111,40 @@ The document collection contains structured legal articles and associated metada
 - Generated responses should be verified against the official Saudi Labor Law and its latest amendments.
 - Local execution requires sufficient computational resources for the selected language and embedding models.
 
-## Future Improvements
+## Evaluation
 
-- Improve hybrid retrieval by combining semantic similarity with Arabic keyword matching.
-- Enhance legal citation and source-link generation.
-- Expand retrieval evaluation using relevant legal question-and-answer datasets.
-- Improve response latency and retrieval efficiency.
-- Extend the document collection to include additional official regulations and amendments.
+Run from the project root with Python 3.12 and the dependencies above.
+
+```bash
+python -m unittest discover -s tests
+python -m evaluation.benchmark --mode offline
+```
+
+The offline run on the supplied corpus produced the following results.
+
+| Group | Cases | Recall@5 | MRR@5 | nDCG@5 |
+| --- | ---: | ---: | ---: | ---: |
+| Arabic topic questions, BM25 only | 70 | 0.8357 | 0.6929 | 0.7246 |
+| Number routing, map consistency | 249 | 1.0000 | 1.0000 | 1.0000 |
+
+Topic labels in `evaluation/questions.tsv` are provisional and may omit relevant articles. Number cases come from the same title map used for lookup. They test routing consistency only. Neither group measures legal accuracy or end-to-end answer quality.
+
+With Ollama running, compare the original retrieval pipeline, dense retrieval, hybrid retrieval and final citations in separate runs.
+
+```bash
+python -m evaluation.benchmark --mode baseline
+python -m evaluation.benchmark --mode dense
+python -m evaluation.benchmark --mode hybrid
+python -m evaluation.benchmark --mode answers
+```
+
+Inspect `evaluation/<mode>.json` for ranked IDs, per-stage milliseconds where available, P50/P95/P99 and sequential throughput. The answers run includes six negative cases. Review generated answers against their sources manually. Compare topic cases separately from direct lookups. No model-backed performance gains have been measured here.
+
+## Settings and updates
+
+In `src/config.py`, enable `quotes_only` for verbatim evidence or `rewrite` for question rewriting when BM25 has no matches. Set `max_distance` only after calibrating squared L2 distances on labeled queries. Optional reranking requires `pip install sentence-transformers` and a local multilingual cross-encoder directory in `reranker_path`.
+
+The bundled index is exact Flat L2. Stop the app before changes. Back up metadata and index together, review updated headings and the article map, then run `python build_faiss.py` from prepared chunks. Use `python build_faiss.py --index hnsw` for an approximate index experiment. Restart after rebuilding to clear caches. If interrupted, restore both files together. The corpus uses one record per title. Dates and legal currency require independent verification.
 
 ## Author
 

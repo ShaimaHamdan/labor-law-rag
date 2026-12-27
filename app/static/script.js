@@ -41,7 +41,7 @@ async function askQuestion() {
             body: JSON.stringify({ question: question })
         });
         if (!response.ok || !response.body) {
-            throw new Error("حدث خطأ أثناء معالجة السؤال.");
+            throw new Error(response.status === 429 ? "الخدمة مشغولة، حاول بعد قليل." : "حدث خطأ أثناء معالجة السؤال.");
         }
 
         const reader = response.body.getReader();
@@ -87,7 +87,7 @@ async function askQuestion() {
                 const div = document.createElement("div");
                 div.className = "source";
                 const article = document.createElement("strong");
-                article.textContent = source.article;
+                article.textContent = `[المصدر ${source.citation}] ${source.article}`;
 
                 const link = document.createElement("a");
                 link.href = source.source_url || "#";
@@ -103,7 +103,20 @@ async function askQuestion() {
                 provision.className = "provision";
                 provision.textContent = `“${source.text || "لا يتوفر نص المادة."}”`;
 
-                div.append(article, link, provisionLabel, provision);
+                div.append(article, link);
+                if (source.evidence?.length) {
+                    const evidence = document.createElement("blockquote");
+                    evidence.className = "provision";
+                    evidence.textContent = source.evidence.join(" … ");
+                    div.append(evidence);
+                    const details = document.createElement("details");
+                    const summary = document.createElement("summary");
+                    summary.textContent = "عرض نص المادة بالكامل";
+                    details.append(summary, provision);
+                    div.append(details);
+                } else {
+                    div.append(provisionLabel, provision);
+                }
                 sourceList.appendChild(div);
             });
             sources.style.display = "block";

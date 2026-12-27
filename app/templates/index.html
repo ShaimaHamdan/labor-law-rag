@@ -55,7 +55,7 @@
                 <!-- <span class="panel-index">استعلام رقم 01</span> -->
             </div>
             <label for="question">السؤال</label>
-            <textarea id="question" placeholder="مثال: ما حقوق العامل عند إنهاء عقد العمل؟"></textarea>
+            <textarea maxlength="1500" id="question" placeholder="مثال: ما حقوق العامل عند إنهاء عقد العمل؟"></textarea>
             <div class="search-actions">
                 <p>تعتمد الإجابة على النصوص النظامية المسترجعة من قاعدة المعرفة.</p>
                 <button id="askButton" type="button" onclick="askQuestion()"><span>بحث في النظام</span><b>←</b></button>
@@ -67,6 +67,7 @@
         </section>
 
         <section id="answer" class="result-document" style="display:none;" aria-live="polite">
+            <p>إجابة آلية من نسخة محلية. تحقّق من النص الرسمي وتعديلاته قبل الاعتماد عليها.</p>
             <div class="document-bar"><span>نتيجة الاستعلام</span><span>نظام العمل</span></div>
             <div class="document-body">
                 <p class="section-kicker">الإجابة النظامية</p>
