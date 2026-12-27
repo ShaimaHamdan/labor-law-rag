@@ -36,8 +36,11 @@ function renderSources(sources, answer) {
         }
         card.append(title);
         const group = "article-" + source.citation;
-        if (source.evidence?.length) {
-            card.append(disclosure("عرض المقتطف المستند إليه", source.evidence.join("\n"), group));
+        // A whole-article citation needs only the full-text disclosure.
+        const excerpt = source.evidence?.join("\n");
+        const fullBody = source.text?.split(/\r?\n/).slice(1).map(line => line.trim()).join("\n");
+        if (excerpt && excerpt !== fullBody) {
+            card.append(disclosure("عرض المقتطف المستند إليه", excerpt, group));
         }
         if (source.text && !answer.includes(source.text)) {
             card.append(disclosure("عرض نص المادة بالكامل", source.text, group));

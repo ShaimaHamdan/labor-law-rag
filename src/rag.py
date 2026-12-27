@@ -6,16 +6,17 @@ from hashlib import sha256
 from time import perf_counter
 from .config import Settings
 from .arabic import analyze, incident_answer
+from .article_briefs import article_overview
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
 from .embedding import OllamaEmbedding
 from .llm import INSUFFICIENT_ANSWER, OllamaLLM, track_calls
-from .retriever import Retriever, timed
+from .retriever import Retriever, references, timed
 from .vector_store import FaissVectorStore
 
 
-from .context import ContextPlanner, CLAIM_LIMITS, intent
+from .context import ContextPlanner, CLAIM_LIMITS, intent, is_comparison
 from .evidence import (
     Draft,
     Reject,
@@ -153,6 +154,12 @@ class RAG:
         if not chunks:
             m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
             return INSUFFICIENT_ANSWER, []
+        if m.get("route") == "number" and not self.settings.quotes_only:
+            overview = article_overview(query, chunks)
+            if overview is not None:
+                m["outcome"] = "article_overview"
+                return overview
+        required = set(references(query)) if is_comparison(query) else set()
         feedback = None
         previous = None
         preserved = []
@@ -200,6 +207,10 @@ class RAG:
                         result, _ = bind(
                             query, filtered, chunks, self.settings.quotes_only
                         )
+                    if len(required) > 1 and not required.issubset(
+                        source.get("article_number") for source in result[1]
+                    ):
+                        raise Reject("incomplete")
                     if self.nli is not None:
                         with timed(record, "entailment_ms"):
                             verify_entailment(
@@ -217,6 +228,8 @@ class RAG:
                 reason = str(exc)
                 record["outcome"] = m["outcome"] = reason
                 feedback = {"reason": reason, "claim_limit": limit}
+                if len(required) > 1:
+                    feedback["required_articles"] = sorted(required)
                 if draft is not None:
                     previous = signature(draft)
                     if reason == "incomplete" and record.get("dropped"):
@@ -282,7 +295,8 @@ class RAG:
         if (
             not hit
             and use_cache
-            and stages["outcome"] in ("direct", "accepted", "verified_excerpt")
+            and stages["outcome"]
+            in ("direct", "accepted", "verified_excerpt", "article_overview")
         ):
             with self.lock:
                 self.cache[digest] = result

@@ -4,9 +4,9 @@ import json
 import re
 from functools import lru_cache
 from pydantic import BaseModel, ConfigDict, Field, create_model
-from .retriever import clean
+from .retriever import article_matches, clean
 from .arabic import analyze, incident_direction
-from .quantities import numbers_supported
+from .quantities import numbers_supported, quantities
 
 
 class Strict(BaseModel):
@@ -114,6 +114,25 @@ def check_text(query, text):
         raise Reject("unexpected_format")
 
 
+def check_numbers(statement, quotes, cited_numbers):
+    # Article labels belong to the cited metadata. Do not make their digits
+    # available as evidence for an amount, duration or unrelated article.
+    text = clean(statement)
+    labels = list(article_matches(text))
+    if labels:
+        # A number after a conjunction could be a duration, even if it
+        # happens to equal the number of another article in the question.
+        observed = {item for quote in quotes for item in quantities(quote)}
+        if any(item[1] and item not in observed for item in quantities(text)):
+            raise Reject("unsupported_number")
+    for number, (start, end) in reversed(labels):
+        if number not in cited_numbers and statement not in quotes:
+            raise Reject("unsupported_number")
+        text = text[:start] + " " + text[end:]
+    if not numbers_supported(text, quotes):
+        raise Reject("unsupported_number")
+
+
 def bind(query, draft, chunks, quotes_only=False):
     if not draft.claims:
         raise Reject("model_abstention")
@@ -155,8 +174,9 @@ def bind(query, draft, chunks, quotes_only=False):
                 and (event.status != "resolved" or directions != {event.actor})
             ):
                 raise Reject("unsupported_event")
-        if not numbers_supported(claim.text, quotes):
-            raise Reject("unsupported_number")
+        check_numbers(
+            claim.text, quotes, {chunks[n - 1].get("article_number") for n in refs}
+        )
         statement = " ".join(quotes) if quotes_only else claim.text
         audit.append(dict(statement=statement, evidence=quotes))
         lines.append(statement + " " + " ".join(f"[المصدر {n}]" for n in refs))

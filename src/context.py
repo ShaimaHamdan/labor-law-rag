@@ -6,13 +6,22 @@ from collections import defaultdict, Counter
 from .retriever import clean, terms
 
 
+def is_comparison(query):
+    return bool(
+        re.search(r"\b(?:و?الفرق|و?قارن|مقارنه|الفروقات|الاختلاف|يفرق)\b", clean(query))
+    )
+
+
 def intent(query):
     text = clean(query)
-    if re.search(
-        r"(?:^|\s)و(?:ما|هل|كم|كيف|متي|من|اين|لماذا|ماذا)\b|قارن|الفرق بين", text
+    listing = re.search(
+        r"مبررات|حالات|انواع|شروط|واجبات|الحقوق|جميع|اسباب|اذكر|عدد لي", text
+    )
+    if is_comparison(text) or re.search(
+        r"(?:^|\s)و\s*(?:ما|هل|كم|كيف|متي|من|اين|لماذا|ماذا|ايش|وش)\b", text
     ):
-        return "multi"
-    if re.search(r"حالات|انواع|شروط|واجبات|الحقوق|جميع|اسباب|اذكر|عدد لي", text):
+        return "multi_list" if listing else "multi"
+    if listing:
         return "list"
     if " او " in text:
         return "alternatives"
@@ -26,6 +35,7 @@ def intent(query):
 LIMITS = {
     "alternatives": 3,
     "multi": 4,
+    "multi_list": 4,
     "list": 3,
     "explain": 3,
     "definition": 2,
@@ -34,6 +44,7 @@ LIMITS = {
 CLAIM_LIMITS = {
     "alternatives": 4,
     "multi": 6,
+    "multi_list": 12,
     "list": 12,
     "explain": 4,
     "definition": 2,
@@ -118,7 +129,7 @@ class ContextPlanner:
         if (
             len(rows) < 2
             or m.get("route") == "number"
-            or m["intent"] in {"multi", "definition"}
+            or m["intent"] in {"multi", "multi_list", "definition"}
         ):
             return rows
         groups = anchors(query)

@@ -32,6 +32,12 @@ Try `ضربت المدير العام ايش اعمل؟` in the search box. Choo
 - The signed context carries a stage and, where relevant, an actor, intent flag and article number. It contains no transcript. It expires after 15 minutes and becomes invalid on server restart. The interface keeps the token in page memory and clears it on reset or reload. This design targets the included single-process local server. The existing in-memory query and embedding caches are separate.
 - The command line and the V6 benchmarks continue to exercise the underlying engine. Run `python -m unittest discover -s tests -p test_v7.py` for the additional web and multi-turn checks. The two optional models, their directory and the installation commands are unchanged.
 
+### Numbered article comparisons
+
+Try `ايش هي مبررات مادة 80 و ايش الفرق عن المادة 77`. A question that asks for a list and a comparison gets the larger `multi_list` budget. Comparisons with multiple explicit article numbers must retain citations for all requested articles after review. Article labels are checked against the cited records separately from quantities such as days and payment amounts.
+
+For general comparisons of articles 77 and 80 and requests to list the grounds in article 80, the engine can assemble reviewed Arabic summaries locally. It uses the retrieved records in the requested order and checks each complete article against the revision in `src/article_briefs.py`. The fingerprints cover the title and all provisions, with line endings and outer line whitespace normalized. Changes to the source require checking the wording before updating its fingerprint. Personal scenarios, additional facts, other article pairs and changed revisions use the normal pipeline. This feature does not require an extra model download. Run `python -m unittest discover -s tests -p test_comparison.py` for these regressions.
+
 ## V6 changes
 
 - Analyze the original Arabic question for intent, speaker, actor, target and uncertainty. Rewrite common dialect expressions for retrieval only. Generation still sees the original question.

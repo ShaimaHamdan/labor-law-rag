@@ -33,14 +33,16 @@ def terms(s):
     ]
 
 
-def references(query):
-    keys = []
-    q = clean(query)
+def article_matches(q):
+    """Yield article labels and their spans in an already normalized string."""
     for m in REF.finditer(q):
         while m:
-            keys.append(str(int(m[1])) + (" مكرر" if m[2] else ""))
+            yield str(int(m[1])) + (" مكرر" if m[2] else ""), m.span(1)
             m = MORE.match(q, m.end())
-    return list(dict.fromkeys(keys))
+
+
+def references(query):
+    return list(dict.fromkeys(n for n, _ in article_matches(clean(query))))
 
 
 @contextmanager
