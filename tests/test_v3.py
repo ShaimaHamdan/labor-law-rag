@@ -18,7 +18,15 @@ def draft(*pairs):
 
 
 def verdict(support, related, complete=True):
-    return json.dumps(dict(supported=support, on_topic=related, complete=complete))
+    return json.dumps(
+        {
+            **{
+                f"claim_{i}": dict(supported=a, on_topic=b)
+                for i, (a, b) in enumerate(zip(support, related), 1)
+            },
+            "complete": complete,
+        }
+    )
 
 
 class TestV3(unittest.TestCase):

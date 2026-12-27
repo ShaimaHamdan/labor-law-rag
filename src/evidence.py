@@ -1,7 +1,9 @@
 """Bind claims to retrieved text. Only local records may supply evidence."""
 
+import json
 import re
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from functools import lru_cache
+from pydantic import BaseModel, ConfigDict, Field, create_model
 from .retriever import clean
 
 
@@ -18,10 +20,25 @@ class Draft(Strict):
     claims: list[Claim] = Field(max_length=12)
 
 
-class Verdict(Strict):
-    supported: list[bool]
-    on_topic: list[bool]
-    complete: bool
+class Decision(Strict):
+    supported: bool
+    on_topic: bool
+
+
+@lru_cache(maxsize=12)
+def verdict_schema(count):
+    """The generated grammar requires one decision per claim, keyed by ID."""
+    if not 1 <= count <= 12:
+        raise ValueError("Expected 1 to 12 claims")
+    fields = {f"claim_{i}": (Decision, ...) for i in range(1, count + 1)}
+    return create_model("Verdict", __base__=Strict, **fields, complete=(bool, ...))
+
+
+def unique_fields(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Repeated JSON key")
+    return data
 
 
 class Reject(ValueError):
@@ -30,8 +47,8 @@ class Reject(ValueError):
 
 def parse(schema, raw):
     try:
-        return schema.model_validate_json(raw)
-    except ValidationError as exc:
+        return schema.model_validate(json.loads(raw, object_pairs_hook=unique_fields))
+    except (ValueError, TypeError) as exc:
         raise Reject("invalid_" + schema.__name__.lower()) from exc
 
 
@@ -135,26 +152,21 @@ def signature(draft):
 
 
 def assess(raw, audit, record):
-    verdict = parse(Verdict, raw)
-    if len(verdict.supported) != len(audit) or len(verdict.on_topic) != len(audit):
-        raise Reject("verdict_count")
-    keep = [
-        i
-        for i, (support, related) in enumerate(zip(verdict.supported, verdict.on_topic))
-        if support and related
-    ]
+    verdict = parse(verdict_schema(len(audit)), raw)
+    decisions = [getattr(verdict, f"claim_{i}") for i in range(1, len(audit) + 1)]
+    keep = [i for i, d in enumerate(decisions) if d.supported and d.on_topic]
+    supported = [d.supported for d in decisions]
+    related = [d.on_topic for d in decisions]
     record.update(
-        faithfulness=sum(verdict.supported) / len(audit),
-        answer_relevancy=sum(verdict.on_topic) / len(audit),
+        faithfulness=sum(supported) / len(audit),
+        answer_relevancy=sum(related) / len(audit),
         complete=verdict.complete,
-        supported=verdict.supported,
-        on_topic=verdict.on_topic,
+        supported=supported,
+        on_topic=related,
         dropped=[i + 1 for i in range(len(audit)) if i not in keep],
     )
     if not keep:
-        raise Reject(
-            "unsupported_claim" if not any(verdict.supported) else "irrelevant"
-        )
+        raise Reject("unsupported_claim" if not any(supported) else "irrelevant")
     if not verdict.complete:
         raise Reject("incomplete")
     return keep

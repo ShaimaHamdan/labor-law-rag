@@ -1,6 +1,6 @@
 """Run from repository root with python -m evaluation.benchmark."""
 
-import argparse, json, math
+import argparse, json, math, re
 from collections import Counter
 from dataclasses import replace
 from src.config import Settings
@@ -154,6 +154,30 @@ def summarize(results):
             )
             judged = [t for t in attempts if "faithfulness" in t]
             stats["judged_drafts"] = len(judged)
+            stats["verification_only_retries"] = sum(
+                "verification_retry" in t for t in attempts
+            )
+            calls = [call for t in attempts for call in t.get("calls", [])]
+            for schema in ("Draft", "Verdict"):
+                samples = [c for c in calls if c["schema"] == schema]
+                if samples:
+                    rates = [
+                        c["tokens_per_second"]
+                        for c in samples
+                        if "tokens_per_second" in c
+                    ]
+                    counts = [c["eval_count"] for c in samples if "eval_count" in c]
+                    stats[schema.lower() + "_calls"] = dict(
+                        n=len(samples),
+                        output_tokens=sum(counts) if counts else None,
+                        median_tokens_per_second=(
+                            round(float(np.median(rates)), 2) if rates else None
+                        ),
+                        length_stops=sum(
+                            c.get("done_reason") == "length" for c in samples
+                        ),
+                    )
+
             stats["duplicate_retries_blocked"] = stats["rejections"].get(
                 "duplicate_retry", 0
             )
@@ -236,7 +260,8 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         if mode == "answers" or case[0] != "negative"
     ]
     return dict(
-        version=3,
+        version=4,
+        ollama_host=s.ollama_host,
         generator=s.llm_model,
         quick=quick,
         mode=mode,
@@ -265,15 +290,35 @@ def main():
     parser.add_argument(
         "--quick", action="store_true", help="Prior regressions and control cases"
     )
+    parser.add_argument(
+        "--ipv4", action="store_true", help="Use the loopback IP instead of localhost"
+    )
+    parser.add_argument("--model", help="Exact name of an installed local chat model")
     args = parser.parse_args()
-    engine = RAG(replace(Settings.from_root(), retrieval_mode=args.answer_route))
+    settings = Settings.from_root()
+    if args.ipv4:
+        settings = replace(settings, ollama_host="http://127.0.0.1:11434")
+    if args.model:
+        if args.mode not in ("answers", "baseline"):
+            parser.error("--model requires answers or baseline")
+        from ollama import Client
+
+        models = Client(host=settings.ollama_host, timeout=10).list().models
+        if "cloud" in args.model.lower() or args.model not in {x.model for x in models}:
+            parser.error("Choose a local model tag from ollama list")
+        settings = replace(settings, llm_model=args.model)
+    engine = RAG(replace(settings, retrieval_mode=args.answer_route))
     report = benchmark(args.mode, engine, args.save_raw, args.quick)
     suffix = (
         "_hybrid" if args.mode == "answers" and args.answer_route == "hybrid" else ""
     )
     if args.quick:
         suffix += "_quick"
-    path = Path(__file__).with_name(args.mode + suffix + "_v3.json")
+    if args.model:
+        suffix += "_" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.model)
+    if args.ipv4:
+        suffix += "_ipv4"
+    path = Path(__file__).with_name(args.mode + suffix + "_v4.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["startup"])
     print(report["summary"])

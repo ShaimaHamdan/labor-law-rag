@@ -7,7 +7,7 @@ from time import perf_counter
 from .config import Settings
 from .data_loader import JsonlDataLoader
 from .embedding import OllamaEmbedding
-from .llm import INSUFFICIENT_ANSWER, OllamaLLM
+from .llm import INSUFFICIENT_ANSWER, OllamaLLM, track_calls
 from .retriever import Retriever, timed
 from .vector_store import FaissVectorStore
 
@@ -87,6 +87,18 @@ class RAG:
             progress_callback(75)
         return self.compose(query, chunks, m, raw_trace), m
 
+    def _review(self, query, audit, chunks, record, raw):
+        """Retry only the reviewer when the schema fails. Never vote twice on a valid rejection."""
+        for repair in ((False, True) if record["attempt"] == 1 else (False,)):
+            key = "verdict_repair" if repair else "verdict"
+            raw[key] = self.llm.verify(query, audit, chunks, repair=repair)
+            try:
+                return assess(raw[key], audit, record)
+            except Reject as exc:
+                if str(exc) != "invalid_verdict" or repair:
+                    raise
+                record["verification_retry"] = "invalid_verdict"
+
     def compose(self, query, chunks, m, raw_trace=None):
         m["attempts"] = []
         if not chunks:
@@ -94,6 +106,7 @@ class RAG:
             return INSUFFICIENT_ANSWER, []
         feedback = None
         previous = None
+        preserved = []
         limit = CLAIM_LIMITS[intent(query)]
         for number in (1, 2):
             record = {"attempt": number}
@@ -103,10 +116,19 @@ class RAG:
             if raw_trace is not None:
                 raw_trace.append(raw)
             try:
-                with timed(record, "generation_ms"):
+                with timed(record, "generation_ms"), track_calls(record):
                     raw["draft"] = self.llm.generate_answer(query, chunks, feedback)
                 with timed(record, "validation_ms"):
                     draft = parse(Draft, raw["draft"])
+                    if not draft.claims:
+                        raise Reject("model_abstention")
+                    if preserved:
+                        fixed = Draft(claims=preserved)
+                        if signature(fixed) & signature(draft):
+                            raise Reject("duplicate_retry")
+                        if len(preserved) + len(draft.claims) > limit:
+                            raise Reject("excess_claims")
+                        draft = Draft(claims=preserved + draft.claims)
                     if previous and signature(draft) == previous:
                         raise Reject("duplicate_retry")
                     if len(draft.claims) > limit:
@@ -114,9 +136,8 @@ class RAG:
                     result, audit = bind(
                         query, draft, chunks, self.settings.quotes_only
                     )
-                with timed(record, "verification_ms"):
-                    raw["verdict"] = self.llm.verify(query, audit, chunks)
-                    keep = assess(raw["verdict"], audit, record)
+                with timed(record, "verification_ms"), track_calls(record):
+                    keep = self._review(query, audit, chunks, record, raw)
                     if record["dropped"]:
                         filtered = Draft(claims=[draft.claims[i] for i in keep])
                         if previous and signature(filtered) == previous:
@@ -133,6 +154,13 @@ class RAG:
                 feedback = {"reason": reason, "claim_limit": limit}
                 if draft is not None:
                     previous = signature(draft)
+                    if reason == "incomplete" and record.get("dropped"):
+                        preserved = [
+                            c
+                            for i, c in enumerate(draft.claims, 1)
+                            if i not in record["dropped"]
+                        ]
+                    feedback["preserved"] = [c.model_dump() for c in preserved]
                     feedback["prior_claims"] = draft.model_dump()["claims"]
                     feedback["remove_or_repair"] = record.get("dropped", [])
                     feedback["unsupported"] = [
@@ -148,7 +176,10 @@ class RAG:
                 logging.getLogger(__name__).info(
                     "Rejected attempt %s: %s", number, reason
                 )
-                if reason == "model_abstention":
+                if (
+                    reason in {"model_abstention", "invalid_verdict"}
+                    or "verification_retry" in record
+                ):
                     break
             except Exception:
                 logging.getLogger(__name__).error(
