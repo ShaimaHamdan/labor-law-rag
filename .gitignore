@@ -10,3 +10,6 @@ venv/
 
 # Local benchmark outputs
 evaluation/*.json
+
+# Optional local models
+.models/

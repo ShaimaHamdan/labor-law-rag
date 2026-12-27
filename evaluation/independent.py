@@ -57,8 +57,8 @@ def audit_citations(results, corpus):
 
 
 def evaluate(report, judge, corpus):
-    if report.get("version") not in (3, 4, 5) or report.get("mode") != "answers":
-        raise ValueError("Use a V3, V4 or V5 answers report")
+    if report.get("version") not in (3, 4, 5, 6) or report.get("mode") != "answers":
+        raise ValueError("Use a V3 through V6 answers report")
     digest = check_models(report["generator"], judge.model, judge.client.list().models)
     if report.get("reviewer_digest") == digest or report.get("reviewer") == judge.model:
         raise ValueError(
@@ -114,8 +114,8 @@ if __name__ == "__main__":
         for row in load_jsonl(settings.metadata_file)
     }
     source = json.loads(args.report.read_text(encoding="utf8"))
-    if source.get("mode") != "answers" or source.get("version") not in (3, 4, 5):
-        parser.error("Use a V3, V4 or V5 answers report")
+    if source.get("mode") != "answers" or source.get("version") not in (3, 4, 5, 6):
+        parser.error("Use a V3 through V6 answers report")
     if args.judge:
         judge = OllamaLLM(args.judge, settings.ollama_host)
         report = evaluate(source, judge, corpus)

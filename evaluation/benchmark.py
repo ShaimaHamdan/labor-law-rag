@@ -8,7 +8,6 @@ from pathlib import Path
 from time import perf_counter
 import numpy as np
 from src.rag import RAG
-from src.llm import INSUFFICIENT_ANSWER
 from src.retriever import TITLES
 from src.ollama_client import pooled_client
 from src.data_loader import JsonlDataLoader
@@ -63,9 +62,7 @@ def run_case(engine, mode, case, original=None, save_raw=False):
             q, 5, metrics=metrics, mode="bm25" if mode == "offline" else mode
         )
         if mode == "adaptive":
-            rows = engine.planner.prepare(
-                q, rows, metrics, allow_supplement=engine.settings.max_distance is None
-            )
+            rows = engine.prepare_context(q, rows, metrics)
     ms = (perf_counter() - start) * 1000
     ids = [TITLES[x["sequence"].strip(" :")] for x in rows]
     row = dict(
@@ -76,7 +73,7 @@ def run_case(engine, mode, case, original=None, save_raw=False):
     if mode == "answers":
         row.update(
             answer=answer,
-            correct_abstention=(answer == INSUFFICIENT_ANSWER) == (not gold),
+            correct_abstention=bool(ids) == bool(gold),
         )
         if gold:
             row["retrieval"] = score(gold, metrics["retrieved"])
@@ -209,6 +206,8 @@ def summarize(results):
                 t.get("deduplicated", 0) for t in attempts
             )
             stats["recovered_claims"] = sum(t.get("recovered", 0) for t in attempts)
+            stats["entailment_rejections"] = stats["rejections"].get("not_entailed", 0)
+            stats["low_confidence"] = sum("low_confidence" in x["stages"] for x in part)
             stats["evaluation_source"] = (
                 "independent_model"
                 if any(x["stages"].get("independent_review") for x in part)
@@ -280,7 +279,10 @@ def benchmark(mode, engine, save_raw=False, quick=False):
         corpus = {row["article_number"]: row["text"] for row in r.rows}
         summary["topic"]["citation_audit"] = audit_citations(results, corpus)["summary"]
     return dict(
-        version=5,
+        version=6,
+        local_pair_models=s.models_dir is not None,
+        min_relevance=s.min_relevance,
+        min_entailment=s.min_entailment,
         reviewer=engine.reviewer.model if mode == "answers" else None,
         reviewer_digest=engine.review_digest if mode == "answers" else None,
         ollama_host=s.ollama_host,
@@ -324,7 +326,7 @@ def main():
     )
     parser.add_argument("--model", help="Exact name of an installed local chat model")
     args = parser.parse_args()
-    settings = Settings.from_root()
+    settings = Settings.from_root() if args.mode == "offline" else Settings.for_app()
     if args.ipv4:
         settings = replace(settings, ollama_host="http://127.0.0.1:11434")
     if args.localhost:
@@ -358,7 +360,7 @@ def main():
         suffix += "_localhost"
     if args.reviewer:
         suffix += "_reviewer_" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.reviewer)
-    path = Path(__file__).with_name(args.mode + suffix + "_v5.json")
+    path = Path(__file__).with_name(args.mode + suffix + "_v6.json")
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
     print(report["startup"])
     print(report["summary"])

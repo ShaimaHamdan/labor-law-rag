@@ -22,7 +22,17 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
-## V5 retrieval and answers
+## V6 changes
+
+- Analyze the original Arabic question for intent, speaker, actor, target and uncertainty. Rewrite common dialect expressions for retrieval only. Generation still sees the original question.
+- Handle recognized workplace assaults with a separate evidence path. Search the local corpus for candidate clauses and check the direction of the act. Return the complete governing introduction and matching condition from the same article. No model generates a new legal condition. The router reads the text and does not select an article by its number.
+- For example, `ضربت المدير العام ايش اعمل؟` asks about a worker acting against a manager. `المدير العام ضربني` reverses the roles. A denial, conflicting reference, missing role, mutual incident or unclear connection to work can lead to a clarification with no citation. Explicit text requests such as `نص المادة 16` still return the original record.
+- With the V6 weights installed, rerank the shortlist with a multilingual cross-encoder, then check generated statements against their own cited paragraphs with a separate natural language inference (NLI) model. Include a list's introductory paragraph in the evidence. Exact full quotations need no NLI prediction.
+- Use `Settings.min_relevance` (0.005 on the reranker's sigmoid scale) and `Settings.min_entailment` (0.50 on the NLI softmax scale) as initial cutoffs. These scores are uncalibrated. Below the relevance cutoff the engine withholds the answer. A weak or overlong premise and hypothesis can trigger the existing correction attempt. If support is still missing, the engine abstains.
+
+The Arabic rules cover a limited set of expressions and roles. Some statements may be valid despite low NLI scores. The two models can add CPU latency and memory usage. Validate with unseen questions and human review before changing thresholds or drawing conclusions about legal accuracy.
+
+## V6 retrieval and answers
 
 1. Look up explicit article numbers from the title map. Requests for the article text bypass inference. Numbered records stay intact.
 2. Use exact FAISS search on the adaptive route. Initially keep two articles for focused questions or definitions, three for explanations, alternatives or lists, and four for multi-part questions. A distinctive term may add a unique article. Hybrid fusion considers at least three candidates when available.
@@ -42,7 +52,7 @@ The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciproc
 ```bash
 git clone https://github.com/ShaimaHamdan/labor-law-rag.git
 cd labor-law-rag
-git switch rag-v5
+git switch rag-v6
 ```
 
 ### 2. Create a Virtual Environment
@@ -66,8 +76,18 @@ source venv/bin/activate
 ### 3. Install Dependencies
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements-v6.txt
+python -m src.local_models
 ```
+
+The second command downloads about 490 MB once to `.models/v6/` and verifies the four files against pinned SHA-256 digests. The installer fetches only model assets. Restart the application after installation. The Flask app, CLI and answers benchmark use the verified files locally. For Python integrations use `RAG(Settings.for_app())`. The base `RAG()` constructor and the offline BM25 benchmark keep network-free defaults.
+
+| Role | Pinned model | License |
+| --- | --- | --- |
+| Relevance | [mMARCO multilingual MiniLM](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1/tree/1427fd652930e4ba29e8149678df786c240d8825) | Apache-2.0 |
+| Entailment | [Multilingual DeBERTa MNLI/XNLI](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-mnli-xnli/tree/8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c) | MIT |
+
+For a lightweight installation use `python -m pip install -r requirements.txt` and skip model setup. The role and quotation rules remain active. Cross-encoder scoring and neural entailment checks require the extra dependencies and weights. No weights or local benchmark reports are committed.
 
 ### 4. Install and Configure Ollama
 
@@ -92,7 +112,7 @@ python app/app.py
 
 Open [the local interface](http://127.0.0.1:5000). To test the supplied data without a model server, run `python rag_query.py "نص المادة ٨٠"`.
 
-The application requires the processed document data, FAISS index, and locally available Ollama models.
+The general question-answering pipeline requires Ollama and the supplied corpus and index. The direct article and supported assault paths can run without Ollama. On Windows, stop an existing server with Ctrl+C before switching branches.
 
 ## Data Source
 
@@ -124,8 +144,13 @@ Run from the project root with Python 3.12 and the dependencies above.
 
 ```bash
 python -m unittest discover -s tests
+python -m evaluation.adversarial
 python -m evaluation.benchmark --mode offline
 ```
+
+The adversarial suite checks 48 development cases. It covers role reversals, Arabic dialect, denials, accusations, unrelated uses of the verb, missing context and conflicting instructions. It saves `evaluation/adversarial_v6.json` and exits with an error on any failure. Ordinary-language controls test intent classification only. A passing result does not establish accuracy on unseen questions.
+
+The model smoke test is skipped on a lightweight installation. Check `local_pair_models` in a V6 report to confirm whether the local weights were active. Diagnostic fields include `legal_intent`, `actor`, `target`, `incident_status`, `relevance_scores`, `low_confidence` and per-attempt `entailment_scores`. A null entailment score denotes a full quotation. `verified_excerpt` indicates an extractive response and `clarification` indicates a request for more information.
 
 The offline run on the supplied corpus produced the following results.
 
@@ -148,9 +173,9 @@ python -m evaluation.benchmark --mode answers
 python -m evaluation.benchmark --mode answers --answer-route hybrid
 ```
 
-The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v5.json`. The full default run writes `evaluation/answers_v5.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
+The short answers run covers ten topic regressions, two direct lookups and two negatives. It writes `evaluation/answers_quick_v6.json`. The full default run writes `evaluation/answers_v6.json` and preserves prior outputs. The hybrid comparison has its own filename. The optional `--save-raw` flag keeps drafts and verifier outputs in local evaluation files. Treat them as sensitive. They are ignored by Git and never included in the web response.
 
-### V5 timing and model comparisons
+### V6 timing and model comparisons
 
 The initial draft budget varies from 256 tokens for focused requests to 1,280 for lists. A `length` stop triggers a single retry with twice the initial budget, capped at `max_output_tokens`. A second truncated draft fails closed. Inspect `draft_calls`, `verdict_calls`, `verification_only_retries`, `deduplicated_claims`, `recovered_claims` and `filtered_articles`.
 
@@ -163,7 +188,7 @@ python -m evaluation.benchmark --mode answers --quick --model MODEL_TAG
 python -m evaluation.benchmark --mode answers --quick --reviewer REVIEWER_TAG
 ```
 
-The connection probe alternates host order for 70 matched pairs, checks vector consistency and writes `evaluation/connection_v5.json`. It measures embeddings in isolation. The answers benchmark uses IPv4 by default and still accepts `--ipv4`. The legacy host, explicit IPv4, alternate generator and alternate reviewer runs have distinct output names.
+The connection probe alternates host order for 70 matched pairs, checks vector consistency and writes `evaluation/connection_v6.json`. It measures embeddings in isolation. The answers benchmark uses IPv4 by default and still accepts `--ipv4`. The legacy host, explicit IPv4, alternate generator and alternate reviewer runs have distinct output names.
 
 Replace tags with exact installed, local chat model names from `ollama list` that support structured output. An embedding model cannot review answers. The reviewer must have a different digest from the generator. Its inference time counts toward answer latency. No additional model is required for a default run. Compare `evaluation_source` and `reviewer` before interpreting scores.
 
@@ -183,16 +208,17 @@ If you have the earlier reports, replay candidate selection and compare retry si
 
 ```cmd
 python -m evaluation.replay evaluation/dense.json evaluation/hybrid.json evaluation/answers_quick_ipv4_v4.json
+python -m evaluation.replay --models evaluation/dense.json evaluation/hybrid.json
 ```
 
-The replay uses saved candidate IDs and the current corpus. It compares all reference IDs and character counts before planning, after planning and after filtering. Retry comparisons report malformed pairs separately. It cannot measure new answer quality or inference latency. These are development cases. Validate on separate questions before making general performance claims.
+The replay uses saved candidate IDs and the current corpus. The optional `--models` flag also reranks the shortlisted articles and reports how often a reference ranked first before and after that step. Neither run re-embeds the queries. It compares all reference IDs and character counts before planning, after planning and after filtering. Retry comparisons report malformed pairs separately. It cannot measure new answer quality or inference latency. These are development cases. Validate on separate questions before making general performance claims.
 
 ### Independent checks
 
-Each V5 answers benchmark runs a model-free citation audit after timing. This compares final topic citation markers, article IDs and quoted paragraphs with the local corpus. A consistent citation may still be irrelevant or support only part of an answer. To list inconsistent cases from a V3, V4 or V5 report, run the following command.
+Each V6 answers benchmark runs a model-free citation audit after timing. This compares final topic citation markers, article IDs and quoted paragraphs with the local corpus. A consistent citation may still be irrelevant or support only part of an answer. To list inconsistent cases from a V3 through V6 report, run the following command.
 
 ```cmd
-python -m evaluation.independent evaluation/answers_quick_v5.json
+python -m evaluation.independent evaluation/answers_quick_v6.json
 ```
 
 The result goes to a separate `_citations.json` file.
@@ -202,14 +228,14 @@ The result goes to a separate `_citations.json` file.
 After timing, choose a locally installed Arabic-capable chat model distinct from both the generator and any online reviewer. Replace `MODEL_TAG` with its exact tag from `ollama list`. No model is downloaded by this command.
 
 ```cmd
-python -m evaluation.independent evaluation/answers_quick_v5.json --judge MODEL_TAG
+python -m evaluation.independent evaluation/answers_quick_v6.json --judge MODEL_TAG
 ```
 
 The command checks that the installed tags have different digests. It writes a separate `_review.json` beside the input. The reviewer sees the question, final answer, citations and reference texts without prior verdicts or drafts. It scores answered topics only and reports abstentions separately. A different digest does not guarantee independent errors. Have a qualified reviewer assess high-impact decisions.
 
 ## Settings and updates
 
-In `src/config.py`, enable `quotes_only` for verbatim evidence or `rewrite` for question rewriting when BM25 has no matches. Set `max_distance` only after calibrating squared L2 distances on labeled queries. Optional reranking requires `pip install sentence-transformers` and a local multilingual cross-encoder directory in `reranker_path`.
+In `src/config.py`, enable `quotes_only` for verbatim evidence or `rewrite` for question rewriting when BM25 has no matches. Set `max_distance` only after calibrating squared L2 distances on labeled queries. An additional custom reranker before context selection requires `pip install sentence-transformers` and a local multilingual cross-encoder directory in `reranker_path`.
 
 The bundled index is exact Flat L2. Stop the app before changes. Back up metadata and index together, review updated headings and the article map, then run `python build_faiss.py` from prepared chunks. Use `python build_faiss.py --index hnsw` for an approximate index experiment. Restart after rebuilding to clear caches. If interrupted, restore both files together. The corpus uses one record per title. Dates and legal currency require independent verification.
 
