@@ -152,7 +152,7 @@ def bind(query, draft, chunks, quotes_only=False):
             directions = {incident_direction(quote) for quote in quotes} - {""}
             if not directions or (
                 claim.text not in quotes
-                and (not event.actor or directions != {event.actor})
+                and (event.status != "resolved" or directions != {event.actor})
             ):
                 raise Reject("unsupported_event")
         if not numbers_supported(claim.text, quotes):

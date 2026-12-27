@@ -43,7 +43,8 @@ NEGATED = re.compile(
     r"\b(?:ما (?=ضرب|اعتدي|صفع|لكم|ركل|تعدي)|لم|لن|مو|ماني|مش|ماقد|ليس|نفي|انكر|اتهمني|اتهموني|اتهمت|زعم|يدعي|ادعي|كذب|افتراء|لا (?=اضرب|يضرب|يعتدي)|اتهم|يزعم|انفي|يتهمني|يتهمونني|ينكر|ادعاء)\b"
 )
 OUTSIDE = re.compile(
-    r"خارج (?:وقت |مكان )?(?:العمل|الدوام)|لا علاقه|ليس بسبب|بعيد[ا]? عن العمل|ماله علاقه"
+    r"خارج (?:وقت |مكان )?(?:العمل|الدوام)|لا علاقه|ليس بسبب|بعيد[ا]? عن العمل|"
+    r"ما ?(?:كان )?لها? علاقه|لا يرتبط بالعمل|دون صله بالعمل|لسبب شخصي"
 )
 FIGURE = re.compile(
     r"\b(?:ضرب(?:ت)? (?:(?:ال)?مدير(?:ي|ه)? (?:العام )?)?(?:لي |لنا )?(?:مثالا?|مثلا|موعد|رقم|الرقم)|جدول الضرب|حاصل ضرب|ضربه شمس|اضرب عن العمل|لكم الحق|يحق لكم)\b"
@@ -87,7 +88,7 @@ def _directions(text):
         or match(rf"انا {WORKER} (?:و)?{ACTIVE} {BOSS}")
     )
     manager = (
-        match(rf"{BOSS} (?:هو )?{PASSIVE}")
+        match(rf"{BOSS} (?:هو )?(?:اللي |الذي )?{PASSIVE}")
         or match(rf"{HIT}(?:ت)?ني {BOSS}|(?:اعتدي|تعدي) علي {BOSS}|اعتدي {BOSS} علي$")
         or match(rf"(?:تعرضت (?:للضرب|لاعتداء)|انضربت) من (?:قبل )?{BOSS}")
         or named(BOSS, WORKER)
@@ -110,8 +111,6 @@ def analyze(query):
             r"\b(?:ماضربت|ماضربني|مااعتديت|ماكان|ماصار|مانيب)\b", text
         ):
             return unresolved("unconfirmed")
-        if OUTSIDE.search(text):
-            return unresolved("work_link")
         if (
             worker == manager
             or len(events) != 1
@@ -123,6 +122,11 @@ def analyze(query):
             return unresolved("ambiguous")
         if re.search(r"\b(?:سجن|السجن|جنائيه?|عقوبه جنائيه|الشرطه)\b", text):
             return unresolved("outside_scope")
+        # Preserve a clear direction so a follow-up can supply the missing link.
+        # Retrieval still abstains until the user clarifies it.
+        if OUTSIDE.search(text):
+            actor, target = ("worker", "manager") if worker else ("manager", "worker")
+            return Analysis("physical_assault", query, actor, target, "work_link")
         if worker:
             return Analysis(
                 "physical_assault",

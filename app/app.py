@@ -1,5 +1,6 @@
 import json
 import queue
+import secrets
 import threading
 from flask import (
     Flask,
@@ -11,16 +12,20 @@ from flask import (
 )
 import sys
 from pathlib import Path
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 # Add project root to Python path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from rag_query import rag_query
+from rag_query import SETTINGS, rag_query
+from src.conversation import answer_turn
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16384
 slots = threading.BoundedSemaphore(2)
+# No transcript, per-user server memory or shared conversation cookies.
+turns = URLSafeTimedSerializer(secrets.token_bytes(32), salt="labor-law-v7")
 
 
 @app.route("/ask", methods=["POST"])
@@ -39,6 +44,21 @@ def ask():
     if not question:
         return jsonify({"error": "الرجاء إدخال سؤال."}), 400
 
+    context = None
+    if "context" in data:
+        token = data["context"]
+        if not isinstance(token, str) or len(token) > 512:
+            return jsonify(error="سياق المتابعة غير صالح."), 400
+        try:
+            context = turns.loads(token, max_age=900)
+        except BadData:
+            return (
+                jsonify(
+                    error="انتهت صلاحية المتابعة أو تغيّر السياق. ابدأ سؤالًا جديدًا."
+                ),
+                400,
+            )
+
     if not slots.acquire(blocking=False):
         return jsonify(error="الخدمة مشغولة، حاول لاحقاً."), 429
 
@@ -52,7 +72,15 @@ def ask():
 
     def run_query():
         try:
-            outcome["result"] = rag_query(question, progress_callback=report)
+            result = answer_turn(
+                lambda query: rag_query(query, progress_callback=report),
+                question,
+                context,
+                quotes_only=SETTINGS.quotes_only,
+            )
+            if "context" in result:
+                result["context"] = turns.dumps(result["context"])
+            outcome["result"] = result
         except Exception:
             outcome["error"] = "تعذر تنفيذ الطلب. تحقق من تشغيل Ollama وملفات الفهرس."
         finally:
@@ -78,19 +106,15 @@ def ask():
             ) + "\n"
             return
 
-        answer, sources = outcome["result"]
         yield json.dumps(
-            {
-                "type": "result",
-                "answer": answer,
-                "sources": sources,
-            },
+            {"type": "result", **outcome["result"]},
             ensure_ascii=False,
         ) + "\n"
 
     return Response(
         stream_with_context(generate()),
         mimetype="application/x-ndjson",
+        headers={"Cache-Control": "no-store"},
     )
 
 

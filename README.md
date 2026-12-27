@@ -22,6 +22,16 @@ Instead of relying solely on the language model's internal knowledge, the applic
 - **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
 - **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
 
+## V7 web answers and follow-ups
+
+Try `ضربت المدير العام ايش اعمل؟` in the search box. Choose `خارج الدوام`, then `نعم، بسبب العمل` or `لا، لسبب شخصي`. You can also correct the roles with `المدير هو اللي ضربني`. The top form always starts a separate search. The follow-up field accepts a limited set of clarifications, including requests like `اعرض نص المادة` or `اشرحها` after a single-source answer. A new substantive question runs its own retrieval.
+
+- The web app summarizes the two supported incident directions using conditional Arabic wording. The source must pass the existing role and relevance checks. The web layer additionally verifies the cited introduction, the condition, its position, and a fingerprint of their text before using a summary. The current matches are article 80 item 1 and article 81 item 4. Changes require review of the source and wording in `src/conversation.py`. Otherwise the original engine result remains in place.
+- Only recognized requests for next steps receive a separate general guidance section. Users can expand the cited excerpt or full provision and open the official ministry page. No additional model call is needed for these summaries. Setting `quotes_only` keeps the original quotation path.
+- The local Flask API still streams NDJSON from `POST /ask`. Clients may echo the latest result's `context` with their next `question`. Optional fields include `guidance`, `prompt`, `options` and `sources[].clause_number`. Never append general guidance to the cited statutory text.
+- The signed context carries a stage and, where relevant, an actor, intent flag and article number. It contains no transcript. It expires after 15 minutes and becomes invalid on server restart. The interface keeps the token in page memory and clears it on reset or reload. This design targets the included single-process local server. The existing in-memory query and embedding caches are separate.
+- The command line and the V6 benchmarks continue to exercise the underlying engine. Run `python -m unittest discover -s tests -p test_v7.py` for the additional web and multi-turn checks. The two optional models, their directory and the installation commands are unchanged.
+
 ## V6 changes
 
 - Analyze the original Arabic question for intent, speaker, actor, target and uncertainty. Rewrite common dialect expressions for retrieval only. Generation still sees the original question.
@@ -52,7 +62,7 @@ The default is `retrieval_mode="adaptive"`. Use `"hybrid"` for BM25 and reciproc
 ```bash
 git clone https://github.com/ShaimaHamdan/labor-law-rag.git
 cd labor-law-rag
-git switch rag-v6
+git switch rag-v7
 ```
 
 ### 2. Create a Virtual Environment
@@ -150,7 +160,7 @@ python -m evaluation.benchmark --mode offline
 
 The adversarial suite checks 48 development cases. It covers role reversals, Arabic dialect, denials, accusations, unrelated uses of the verb, missing context and conflicting instructions. It saves `evaluation/adversarial_v6.json` and exits with an error on any failure. Ordinary-language controls test intent classification only. A passing result does not establish accuracy on unseen questions.
 
-The live smoke test verifies the returned article and quotation, checks a clear Arabic statement and its negation, and rejects the unrelated article 16 claim. The harder article 80 paraphrase must score above a denial, but its score can cross the 0.50 cutoff with different ONNX optimizations. The adversarial command prints this score separately and saves it in `nli_probe`. A value of `meets_threshold=false` means the NLI check would reject that paraphrase. The incident response quotes the source directly. The diagnostic is separate from the 48 cases.
+The live smoke test verifies the returned article and quotation, checks a clear Arabic statement and its negation, and rejects the unrelated article 16 claim. The harder article 80 paraphrase must score above a denial, but its score can cross the 0.50 cutoff with different ONNX optimizations. The adversarial command prints this score separately and saves it in `nli_probe`. A value of `meets_threshold=false` means the NLI check would reject that paraphrase. The underlying engine quotes the source directly. The diagnostic is separate from the 48 cases.
 
 The model smoke test is skipped on a lightweight installation. Check `local_pair_models` in a V6 report to confirm whether the local weights were active. Diagnostic fields include `legal_intent`, `actor`, `target`, `incident_status`, `relevance_scores`, `low_confidence` and per-attempt `entailment_scores`. A null entailment score denotes a full quotation. `verified_excerpt` indicates an extractive response and `clarification` indicates a request for more information.
 
