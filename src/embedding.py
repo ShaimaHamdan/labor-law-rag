@@ -5,7 +5,7 @@ from ollama import Client
 class OllamaEmbedding:
     def __init__(self, model: str, host: str):
         self.model = model
-        self.client = Client(host=host)
+        self.client = Client(host=host, timeout=120)
 
     def embed(self, text: str):
         response = self.client.embed(
