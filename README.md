@@ -1,159 +1,106 @@
-# Saudi Labor Law – Arabic RAG Application
+# Saudi Labor Law RAG
 
-An Arabic AI-powered application that uses **Retrieval-Augmented Generation (RAG)** to retrieve, analyze, and answer questions about the Saudi Labor Law using relevant legal provisions as supporting evidence.
+Ask a question in Arabic, inspect the cited paragraphs and open the original ministry page. This local Flask application searches **249 article records** from a snapshot of the Saudi Labor Law. It handles direct lookups, comparisons and questions in everyday Arabic.
 
-The project combines semantic search, vector-based retrieval, and locally hosted Large Language Models (LLMs) to provide context-grounded answers based on retrieved legal documents.
+**[Run locally](#run-locally) · [Benchmark](#retrieval-benchmark) · [Evaluation guide](docs/evaluation.md) · [Results CSV](docs/benchmark.csv)**
 
-## Overview
+## Try it in Arabic
 
-Understanding legal regulations often requires searching through lengthy documents and identifying the specific articles relevant to a particular question.
+| Question | What to inspect |
+| --- | --- |
+| نص المادة ٨٠ | The full record, retrieved by number without a model call. |
+| ايش هي مبررات مادة 80 و ايش الفرق عن المادة 77 | The list of grounds and the comparison, with a source for each article. |
+| كم مدة الإجازة السنوية؟ | The articles selected for a question without an article number. |
+| ضربت المدير العام ايش اعمل؟ | The actor, the connection to work and the distinction between a cited provision and general guidance. |
+| المدير العام ضربني | How switching the roles changes the evidence the app looks for. |
 
-This project addresses that challenge by building a Retrieval-Augmented Generation system that enables users to ask questions in Arabic and retrieve relevant provisions from the Saudi Labor Law.
+Use the main search box for a new question. In a follow-up, try `خارج الدوام` and then `نعم، بسبب العمل`. For a single source, try `اعرض نص المادة`. The app asks for clarification or withholds an answer when it cannot establish enough support.
 
-Instead of relying solely on the language model's internal knowledge, the application retrieves relevant legal content and uses it as context for generating answers.
+> **Research prototype.** The local snapshot includes inactive entries and may miss amendments. Check the [Ministry of Human Resources and Social Development](https://www.hrsd.gov.sa/) and the current official text before relying on an answer. Avoid personal details. This application does not provide legal advice.
 
-## Key Features
+## Retrieval benchmark
 
-- **Arabic Question Answering:** Ask questions about Saudi Labor Law using natural Arabic language.
-- **Retrieval-Augmented Generation (RAG):** Combines document retrieval with LLM-based answer generation.
-- **Semantic Search:** Retrieves relevant legal content based on the meaning and context of user queries.
-- **Vector Search:** Uses FAISS for efficient similarity-based document retrieval.
-- **Arabic Text Processing:** Processes and organizes Arabic legal documents into searchable chunks.
-- **Source-Grounded Responses:** Generates answers using retrieved legal provisions to support response accuracy and traceability.
-- **Local LLM Integration:** Uses Ollama to run language models locally without relying on external LLM APIs.
+On the same **70 Arabic topic questions**, V7 ranked a reference article first for **66 questions**, up from **58** with the original retriever. A separate set of **249 lookups** checks whether a request for a specific article returns that record.
 
-## Retrieval and answers
+| Test | Metric | Original | V7 |
+| --- | --- | ---: | ---: |
+| Topic questions | Hit@1 | 58/70 (82.86%) | **66/70 (94.29%)** |
+| Topic questions | Mean Recall@5 | 90.71% | **98.57%** |
+| Topic questions | All references in the first five | 63/70 | **69/70** |
+| Topic questions | MRR@5 | 0.8690 | **0.9643** |
+| Topic questions | nDCG@5 | 0.8770 | **0.9693** |
+| Article numbers | Hit@1 | 10/249 (4.02%) | **249/249 (100%)** |
 
-* Explicit article numbers use the title map in `src/article_numbers.json`. For example, `نص المادة ٨٠` returns the text directly. Article 79 and 79 مكرر have separate keys. Internal row IDs are not legal numbers.
-* Topic searches rank the corpus independently with Arabic BM25 and FAISS. Reciprocal rank fusion combines up to 15 results per list and returns five. General search skips entries marked ملغاة in the supplied data.
-* A new topic query normally makes one embedding request and one generation request. The response must include an in-range citation and an exact paragraph for each line. The application checks digits and displays the evidence with the full text available. Matching a quote cannot prove that a paraphrase is correct or complete.
-* Each process caches 32 answers and 128 query embeddings in memory. The local Flask endpoint accepts two concurrent queries per process and returns HTTP 429 when busy.
+V7 gained ten first-place hits and lost two. In one loss, the search found the expected article at rank four, but context selection discarded it before reranking. [See both regressions and the timing data](docs/evaluation.md#where-v7-lost-a-first-place-hit).
 
-## Installation & Setup
+The comparison ends **before answer generation**. Topic labels are provisional. Number prompts come from the lookup map itself, so the 100% result measures routing consistency. The original report came from Windows and the V7 run used Linux with separate warm-up calls. Run both on one host before estimating a speedup.
 
-### 1. Clone the Repository
+## How V7 selects evidence
 
-```bash
+```mermaid
+flowchart TD
+    Q[Arabic question] --> R{Request type}
+    R -->|Article text| N[Look up the article number]
+    R -->|Supported incident| I[Check roles and matching clauses]
+    R -->|General topic| D[Embed the question and search FAISS]
+    R -->|Explicit comparison| C[Retrieve the requested articles]
+    D --> P[Select context and rerank]
+    P --> G[Draft and check cited claims]
+    C --> B{Reviewed summary matches the revision?}
+    B -->|No| G
+    B -->|Yes| S[Show the summary with sources]
+    I --> E[Quote the evidence or ask for clarification]
+    N --> T[Show the article text]
+    G --> A[Show supported claims or abstain]
+```
+
+- **Retrieval.** The default adaptive route uses Qwen3 embeddings and an exact FAISS Flat L2 index. A context planner selects articles and an optional multilingual cross-encoder reranks them. A separate hybrid mode combines BM25 and dense rankings.
+- **Verification.** Qwen3 drafts claims linked to paragraphs. The engine checks references and quantities, reviews support and completeness, and allows one correction. An optional natural language inference model checks each generated claim against its evidence.
+- **Reviewed summaries.** The general comparison of articles 77 and 80 uses [revision-checked wording](src/article_briefs.py). The [web follow-up logic](src/conversation.py) checks the source and clause before displaying either supported incident summary. The interface separates general guidance from the cited text.
+
+## Run locally
+
+Use Git, Python 3.12 and [Ollama](https://ollama.com/). The repository includes the metadata and FAISS index.
+
+### 1. Prepare the environment
+
+For a new checkout in **Windows Command Prompt**, run
+
+```cmd
 git clone https://github.com/ShaimaHamdan/labor-law-rag.git
 cd labor-law-rag
-```
-
-### 2. Create a Virtual Environment
-
-```bash
 python -m venv venv
+venv\Scripts\activate.bat
 ```
 
-Activate the environment:
+On Linux or macOS, activate with `source venv/bin/activate`. For an existing checkout, stop the local app, switch to `main` and run `git pull --ff-only origin main`. Reuse your existing virtual environment.
 
-**Windows:**
-```bash
-venv\Scripts\activate
-```
+### 2. Install the models and launch
 
-**Linux / macOS:**
-```bash
-source venv/bin/activate
-```
+Start Ollama, then run these commands from the project root.
 
-### 3. Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Install and Configure Ollama
-
-Download and install Ollama:
-
-https://ollama.com/
-
-Pull the required models:
-
-```bash
-ollama pull qwen3:8b
+```cmd
+python -m pip install -r requirements-v6.txt
+python -m src.local_models
 ollama pull qwen3-embedding:0.6b
-```
-
-Ensure Ollama is running before starting the application.
-
-### 5. Run the Application
-
-```bash
+ollama pull qwen3:8b
 python app/app.py
 ```
 
-Open [the local interface](http://127.0.0.1:5000). To test the supplied data without a model server, run `python rag_query.py "نص المادة ٨٠"`.
+Open [http://127.0.0.1:5000](http://127.0.0.1:5000). Ollama uses `127.0.0.1:11434` by default. Skip the pulls if `ollama list` already shows both tags.
 
-The application requires the processed document data, FAISS index, and locally available Ollama models.
+V7 reuses the V6 model bundle. The installer verifies about 490 MB of pinned ONNX and tokenizer files in `.models/v6/`. For a lightweight setup, install `requirements.txt` and skip `src.local_models`. That omits neural reranking and entailment checks. To test an article lookup without starting Ollama, run `python rag_query.py "نص المادة ٨٠"`.
 
-## Data Source
+## Test and reproduce
 
-The project is based on the Saudi Labor Law published by the Saudi Ministry of Human Resources and Social Development (HRSD).
-
-Official source:
-
-https://www.hrsd.gov.sa/
-
-The document collection contains structured legal articles and associated metadata used for retrieval and answer generation.
-
-## Design Considerations
-
-- **Grounded Generation:** Answers are generated using retrieved legal context rather than relying exclusively on model-generated knowledge.
-- **Retrieval Relevance:** Semantic retrieval helps identify legal provisions related to the user's question.
-- **Local Execution:** Local model inference supports data control and reduces dependence on external AI APIs.
-- **Traceability:** Retrieved legal provisions provide supporting context for generated responses.
-
-## Limitations
-
-- The quality of generated answers depends on the relevance and completeness of retrieved legal documents.
-- The application is an experimental AI-assisted legal information tool and does not replace professional legal advice.
-- Generated responses should be verified against the official Saudi Labor Law and its latest amendments.
-- Local execution requires sufficient computational resources for the selected language and embedding models.
-
-## Evaluation
-
-Run from the project root with Python 3.12 and the dependencies above.
-
-```bash
+```cmd
 python -m unittest discover -s tests
-python -m evaluation.benchmark --mode offline
+python -m evaluation.adversarial
+python -m evaluation.compare --csv comparison.csv
 ```
 
-The offline run on the supplied corpus produced the following results.
-
-| Group | Cases | Recall@5 | MRR@5 | nDCG@5 |
-| --- | ---: | ---: | ---: | ---: |
-| Arabic topic questions, BM25 only | 70 | 0.8357 | 0.6929 | 0.7246 |
-| Number routing, map consistency | 249 | 1.0000 | 1.0000 | 1.0000 |
-
-Topic labels in `evaluation/questions.tsv` are provisional and may omit relevant articles. Number cases come from the same title map used for lookup. They test routing consistency only. Neither group measures legal accuracy or end-to-end answer quality.
-
-With Ollama running, compare the original retrieval pipeline, dense retrieval, hybrid retrieval and final citations in separate runs.
-
-```bash
-python -m evaluation.benchmark --mode baseline
-python -m evaluation.benchmark --mode dense
-python -m evaluation.benchmark --mode hybrid
-python -m evaluation.benchmark --mode answers
-```
-
-Inspect `evaluation/<mode>.json` for ranked IDs, per-stage milliseconds where available, P50/P95/P99 and sequential throughput. The answers run includes six negative cases. Review generated answers against their sources manually. Compare topic cases separately from direct lookups. No model-backed performance gains have been measured here.
-
-## Settings and updates
-
-In `src/config.py`, enable `quotes_only` for verbatim evidence or `rewrite` for question rewriting when BM25 has no matches. Set `max_distance` only after calibrating squared L2 distances on labeled queries. Optional reranking requires `pip install sentence-transformers` and a local multilingual cross-encoder directory in `reranker_path`.
-
-The bundled index is exact Flat L2. Stop the app before changes. Back up metadata and index together, review updated headings and the article map, then run `python build_faiss.py` from prepared chunks. Use `python build_faiss.py --index hnsw` for an approximate index experiment. Restart after rebuilding to clear caches. If interrupted, restore both files together. The corpus uses one record per title. Dates and legal currency require independent verification.
+The release passed **116 tests** and **48/48 adversarial cases** with the local models installed. The comparison command runs both retrieval systems on your machine and exports aggregate metrics. It requires the two Ollama tags above. See the [evaluation guide](docs/evaluation.md) for offline checks, saved reports, generation tests, model revisions and index maintenance.
 
 ## Author
 
-**Shaima Alharbi**
-
-Data Science | Artificial Intelligence | Generative AI | NLP
-
-GitHub: [ShaimaHamdan](https://github.com/ShaimaHamdan)
-
----
-
-*This project was developed as an applied exploration of Retrieval-Augmented Generation, Arabic NLP, vector search, and locally hosted Large Language Models.*
+**Shaima Alharbi** · [@ShaimaHamdan](https://github.com/ShaimaHamdan)

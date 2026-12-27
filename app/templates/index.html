@@ -5,90 +5,64 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>نظام العمل | المستشار النظامي</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script defer src="{{ url_for('static', filename='script.js') }}"></script>
 </head>
 <body>
-    <!-- <div class="top-strip">
-        <div class="page-width top-strip-inner">
-            <span>منصة الاستعلام عن الأنظمة السعودية</span>
-            <span class="top-status">خدمة بحث قانونية</span>
-        </div>
-    </div> -->
-
-    <!-- <header class="site-header">
-        <div class="page-width header-inner">
-            <a class="brand" href="/" aria-label="الصفحة الرئيسية">
-                <span class="brand-mark">ن</span>
-                <span>
-                    <strong>بوابة الأنظمة</strong>
-                    <small>المملكة العربية السعودية</small>
-                </span>
-            </a>
-            <nav class="main-nav" aria-label="التنقل الرئيسي">
-                <a class="active" href="/">الاستعلام النظامي</a>
-                <span class="nav-divider"></span>
-                <span class="nav-note">نظام العمل</span>
-            </nav>
-            <button class="text-size" type="button" aria-label="تكبير النص">ع+ <span>حجم النص</span></button>
-        </div>
-    </header> -->
-
     <main class="page-width page-content">
-        <div class="breadcrumb"><a href="/">الرئيسية</a><span>/</span><span>نظام العمل</span></div>
-
         <section class="law-heading">
             <div>
                 <p class="eyebrow">المستشار النظامي</p>
-                <h1>نظام العمل</h1>
-                <p class="heading-description">استعلم عن الأحكام والحقوق والالتزامات الواردة في نظام العمل السعودي.</p>
+                <h1>نظام العمل السعودي</h1>
+                <p class="heading-description">ابحث في مواد النظام وراجع النص الرسمي لكل إجابة.</p>
             </div>
-            <div class="law-badge"><span class="badge-dot"></span> نظام ساري</div>
+            <div class="law-badge"><span class="badge-dot"></span> نسخة محلية</div>
         </section>
-
         <div class="gold-rule"></div>
 
-        <section class="search-panel" aria-labelledby="search-title">
-            <div class="panel-heading">
-                <div>
-                    <span class="section-kicker">البحث في النظام</span>
-                    <h2 id="search-title">اكتب استفسارك النظامي</h2>
-                </div>
-                <!-- <span class="panel-index">استعلام رقم 01</span> -->
-            </div>
-            <label for="question">السؤال</label>
-            <textarea maxlength="1500" id="question" placeholder="مثال: ما حقوق العامل عند إنهاء عقد العمل؟"></textarea>
+        <form id="searchForm" class="search-panel">
+            <label for="question">ما سؤالك؟</label>
+            <textarea maxlength="1500" id="question" required placeholder="مثال: ما حقوق العامل عند إنهاء عقد العمل؟"></textarea>
             <div class="search-actions">
-                <p>تعتمد الإجابة على النصوص النظامية المسترجعة من قاعدة المعرفة.</p>
-                <button id="askButton" type="button" onclick="askQuestion()"><span>بحث في النظام</span><b>←</b></button>
+                <p>يبدأ كل بحث هنا سؤالًا مستقلًا. تجنّب إدخال الأسماء والبيانات الشخصية.</p>
+                <button id="askButton" type="submit">بحث في النظام <span aria-hidden="true">←</span></button>
             </div>
-            <div id="loading" class="loading" role="status" aria-label="جاري البحث وتحليل النصوص النظامية">
-                <div class="loader"></div>
-            </div>
-            <div id="error" class="error" role="alert"></div>
-        </section>
+        </form>
+        <div id="loading" class="loading" role="status" aria-label="جارٍ البحث">
+            <div class="loader"></div>
+        </div>
+        <div id="error" class="error" role="alert"></div>
 
-        <section id="answer" class="result-document" style="display:none;" aria-live="polite">
-            <p>إجابة آلية من نسخة محلية. تحقّق من النص الرسمي وتعديلاته قبل الاعتماد عليها.</p>
-            <div class="document-bar"><span>نتيجة الاستعلام</span><span>نظام العمل</span></div>
+        <section id="answer" class="result-document" aria-live="polite" tabindex="-1" hidden>
+            <div class="document-bar">
+                <span>نتيجة الاستعلام</span>
+                <button id="reset" type="button">سؤال جديد</button>
+            </div>
             <div class="document-body">
-                <p class="section-kicker">الإجابة النظامية</p>
+                <p id="lastTurn" hidden></p>
+                <h2 id="answerTitle">الإجابة النظامية</h2>
                 <div class="answer-text"></div>
+                <section id="guidance" hidden>
+                    <h3>ما الذي يمكنك فعله؟</h3>
+                    <p>إرشادات عامة منفصلة عن نص النظام</p>
+                    <ul></ul>
+                </section>
+                <section id="sources" class="sources-section" aria-label="المراجع النظامية" hidden>
+                    <div id="sourceList" class="source-list"></div>
+                </section>
+                <p class="notice">إجابة آلية من نسخة محلية. تحقّق من النص الرسمي وتعديلاته قبل الاعتماد عليها.</p>
             </div>
         </section>
 
-        <section id="sources" class="sources-section" style="display:none;">
-            <div class="sources-heading">
-                <div>
-                    <span class="section-kicker">المراجع النظامية</span>
-                    <h2>النصوص ذات الصلة</h2>
-                </div>
-                <span class="source-count">مصادر الاستعلام</span>
+        <form id="followForm" class="search-panel" hidden>
+            <label for="follow" id="prompt">متابعة السؤال</label>
+            <div id="options"></div>
+            <div class="reply-row">
+                <input type="text" id="follow" maxlength="1500" autocomplete="off" required>
+                <button type="submit" id="replyButton">إرسال المتابعة</button>
             </div>
-            <div id="sourceList" class="source-list"></div>
-        </section>
+            <p class="notice">سياق المتابعة مؤقت في هذا التبويب. ينتهي بعد 15 دقيقة من آخر رد أو عند تحديث الصفحة.</p>
+            <div id="followError" class="error" role="alert"></div>
+        </form>
     </main>
-
-    
-
-    <script src="{{ url_for('static', filename='script.js') }}"></script>
 </body>
 </html>

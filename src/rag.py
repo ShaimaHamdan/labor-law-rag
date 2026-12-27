@@ -5,58 +5,59 @@ from threading import Lock
 from hashlib import sha256
 from time import perf_counter
 from .config import Settings
+from .arabic import analyze, incident_answer
+from .article_briefs import article_overview
+from .pair_models import load_model
+from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
 from .embedding import OllamaEmbedding
-from .llm import INSUFFICIENT_ANSWER, OllamaLLM
-from .retriever import Retriever, timed
+from .llm import INSUFFICIENT_ANSWER, OllamaLLM, track_calls
+from .retriever import Retriever, references, timed
 from .vector_store import FaissVectorStore
 
 
-def validate(answer, chunks, quotes_only=False):
-    used = {}
-    lines = []
-    for line in answer.strip().splitlines():
-        if not line.strip():
-            continue
-        match = re.fullmatch(r"(.+?)\s*\[المصدر\s+(\d+)\]\s*\|\s*(.+)", line.strip())
-        if not match:
-            return INSUFFICIENT_ANSWER, []
-        claim, n, quote = match[1].strip(), int(match[2]), match[3].strip()
-        if not claim or "[" in claim or "]" in claim:
-            return INSUFFICIENT_ANSWER, []
-        if not 1 <= n <= len(chunks):
-            return INSUFFICIENT_ANSWER, []
-        row = chunks[n - 1]
-        norm = lambda x: " ".join(x.split())
-        if not quote or norm(quote) not in {
-            norm(p) for p in row["text"].splitlines()[1:] if p.strip()
-        }:
-            return INSUFFICIENT_ANSWER, []
-        # A quoted paragraph must exist, and generated numbers must appear there.
-        digits = lambda s: {int(x) for x in re.findall(r"\d+", s)}
-        if not digits(claim) <= digits(quote):
-            return INSUFFICIENT_ANSWER, []
-        used.setdefault(n, dict(row, citation=n, article=row["sequence"], evidence=[]))[
-            "evidence"
-        ].append(quote)
-        lines.append(f"{quote if quotes_only else claim} [المصدر {n}]")
-    if not used:
-        return INSUFFICIENT_ANSWER, []
-    return "\n".join(lines), list(used.values())
+from .context import ContextPlanner, CLAIM_LIMITS, intent, is_comparison
+from .evidence import (
+    Draft,
+    Reject,
+    parse,
+    bind,
+    assess,
+    signature,
+    unique_claims,
+    verify_entailment,
+)
 
 
 class RAG:
     def __init__(self, settings=None):
         self.settings = s = settings or Settings.from_root()
-        self.llm = OllamaLLM(s.llm_model, s.ollama_host, s.max_output_tokens)
+        client = pooled_client(s.ollama_host, s.pool_idle_seconds)
+        self.llm = OllamaLLM(
+            s.llm_model, s.ollama_host, s.max_output_tokens, client=client
+        )
+        self.reviewer = self.llm
+        self.review_digest = None
+        if s.review_model:
+            self.review_digest = check_models(
+                s.llm_model, s.review_model, client.list().models
+            )
+            self.reviewer = OllamaLLM(s.review_model, s.ollama_host, client=client)
+        self.embedder = OllamaEmbedding(s.embedding_model, s.ollama_host, client=client)
         self.retriever = r = Retriever(
             FaissVectorStore(s.index_file),
             JsonlDataLoader(s.metadata_file),
-            OllamaEmbedding(s.embedding_model, s.ollama_host),
+            self.embedder,
             self.llm,
             self.llm,
             s.candidate_k,
         )
+        self.planner = ContextPlanner(r.rows)
+        self.nli = None
+        r.min_relevance = s.min_relevance
+        if s.models_dir is not None:
+            r.cross_encoder = load_model(s.models_dir, "ce")
+            self.nli = load_model(s.models_dir, "nli")
         r.rewrite = s.rewrite
         r.max_distance = s.max_distance
         if s.reranker_path:
@@ -73,15 +74,37 @@ class RAG:
             for f in (self.settings.metadata_file, self.settings.index_file)
         )
 
-    def _answer(self, query, progress_callback):
+    def prepare_context(self, query, candidates, metrics):
+        route = metrics.get("route")
+        if route == "incident":
+            return candidates
+        chunks = self.planner.prepare(
+            query,
+            candidates,
+            metrics,
+            allow_supplement=route not in {"hybrid", "hybrid_fallback"}
+            and self.settings.max_distance is None,
+        )
+        metrics["pre_rank_articles"] = metrics["context_articles"]
+        ranked = self.retriever.rerank_context(analyze(query).search, chunks, metrics)
+        metrics["context_articles"] = [x["article_number"] for x in ranked]
+        if not ranked:
+            metrics["context_chars"] = 0
+        return ranked
+
+    def _answer(self, query, progress_callback, raw_trace):
         m = {}
         with timed(m, "retrieval_ms"):
             chunks = self.retriever.retrieve(
                 query,
                 self.settings.top_k,
                 metrics=m,
+                mode=self.settings.retrieval_mode,
                 progress_callback=progress_callback,
             )
+        with timed(m, "context_ms"):
+            chunks = self.prepare_context(query, chunks, m)
+        m["retrieved"] = [x["article_number"] for x in chunks]
         if chunks and (
             any(x["repealed"] for x in chunks)
             or (
@@ -92,6 +115,7 @@ class RAG:
                 )
             )
         ):
+            m["outcome"] = "direct"
             sources = [
                 dict(x, article=x["sequence"], citation=i)
                 for i, x in enumerate(chunks, 1)
@@ -102,13 +126,158 @@ class RAG:
             ), m
         if progress_callback:
             progress_callback(75)
-        with timed(m, "generation_ms"):
-            answer = self.llm.generate_answer(query, chunks)
-        with timed(m, "validation_ms"):
-            result = validate(answer, chunks, self.settings.quotes_only)
-        return result, m
+        return self.compose(query, chunks, m, raw_trace), m
 
-    def query(self, query, progress_callback=None, metrics=None):
+    def _review(self, query, audit, chunks, record, raw):
+        """Retry only the reviewer when the schema fails. Never vote twice on a valid rejection."""
+        for repair in ((False, True) if record["attempt"] == 1 else (False,)):
+            key = "verdict_repair" if repair else "verdict"
+            raw[key] = self.reviewer.verify(query, audit, chunks, repair=repair)
+            try:
+                return assess(raw[key], audit, record)
+            except Reject as exc:
+                if str(exc) != "invalid_verdict" or repair:
+                    raise
+                record["verification_retry"] = "invalid_verdict"
+
+    def compose(self, query, chunks, m, raw_trace=None):
+        m["reviewer"] = self.reviewer.model
+        m["independent_review"] = self.review_digest is not None
+        m["attempts"] = []
+        info = analyze(query)
+        if info.incident:
+            answer = incident_answer(query, info, chunks, m)
+            if answer is not None:
+                return answer
+            m["outcome"] = "insufficient_evidence"
+            return INSUFFICIENT_ANSWER, []
+        if not chunks:
+            m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
+            return INSUFFICIENT_ANSWER, []
+        if m.get("route") == "number" and not self.settings.quotes_only:
+            overview = article_overview(query, chunks)
+            if overview is not None:
+                m["outcome"] = "article_overview"
+                return overview
+        required = set(references(query)) if is_comparison(query) else set()
+        feedback = None
+        previous = None
+        preserved = []
+        limit = CLAIM_LIMITS[intent(query)]
+        for number in (1, 2):
+            record = {"attempt": number}
+            m["attempts"].append(record)
+            draft = None
+            raw = {}
+            if raw_trace is not None:
+                raw_trace.append(raw)
+            try:
+                with timed(record, "generation_ms"), track_calls(record):
+                    raw["draft"] = self.llm.generate_answer(query, chunks, feedback)
+                with timed(record, "validation_ms"):
+                    if any(
+                        c.get("done_reason") == "length"
+                        for c in record.get("calls", [])
+                    ):
+                        raise Reject("truncated_draft")
+                    draft = parse(Draft, raw["draft"])
+                    if not draft.claims:
+                        raise Reject("model_abstention")
+                    # A repair may return a whole corrected answer instead of a patch.
+                    # A clean subset must still pass an explicit completeness check.
+                    combined = preserved + draft.claims
+                    unique = unique_claims(combined)
+                    record["deduplicated"] = len(combined) - len(unique)
+                    if len(unique) > limit:
+                        raise Reject("excess_claims")
+                    draft = Draft(claims=unique)
+                    if previous and signature(draft) == previous:
+                        raise Reject("duplicate_retry")
+                    if preserved:
+                        record["preserved_count"] = len(preserved)
+                    result, audit = bind(
+                        query, draft, chunks, self.settings.quotes_only
+                    )
+                with timed(record, "verification_ms"), track_calls(record):
+                    keep = self._review(query, audit, chunks, record, raw)
+                    if record["dropped"]:
+                        filtered = Draft(claims=[draft.claims[i] for i in keep])
+                        if previous and signature(filtered) == previous:
+                            raise Reject("duplicate_retry")
+                        result, _ = bind(
+                            query, filtered, chunks, self.settings.quotes_only
+                        )
+                    if len(required) > 1 and not required.issubset(
+                        source.get("article_number") for source in result[1]
+                    ):
+                        raise Reject("incomplete")
+                    if self.nli is not None:
+                        with timed(record, "entailment_ms"):
+                            verify_entailment(
+                                self.nli,
+                                [audit[i] for i in keep],
+                                self.settings.min_entailment,
+                                record,
+                            )
+                    record["returned_claims"] = len(keep)
+                    if preserved:
+                        record["recovered"] = sum(i < len(preserved) for i in keep)
+                record["outcome"] = m["outcome"] = "accepted"
+                return result
+            except Reject as exc:
+                reason = str(exc)
+                record["outcome"] = m["outcome"] = reason
+                feedback = {"reason": reason, "claim_limit": limit}
+                if len(required) > 1:
+                    feedback["required_articles"] = sorted(required)
+                if draft is not None:
+                    previous = signature(draft)
+                    if reason == "incomplete" and record.get("dropped"):
+                        preserved = [
+                            c
+                            for i, c in enumerate(draft.claims, 1)
+                            if i not in record["dropped"]
+                        ]
+                    feedback["preserved"] = [c.model_dump() for c in preserved]
+                    feedback["prior_claims"] = draft.model_dump()["claims"]
+                    feedback["remove_or_repair"] = record.get("dropped", [])
+                    feedback["unsupported"] = [
+                        i + 1
+                        for i, ok in enumerate(record.get("supported", []))
+                        if not ok
+                    ]
+                    feedback["off_topic"] = [
+                        i + 1
+                        for i, ok in enumerate(record.get("on_topic", []))
+                        if not ok
+                    ]
+                logging.getLogger(__name__).info(
+                    "Rejected attempt %s: %s", number, reason
+                )
+                if (
+                    reason in {"model_abstention", "invalid_verdict"}
+                    or "verification_retry" in record
+                ):
+                    break
+            except Exception:
+                logging.getLogger(__name__).error(
+                    "Inference failure at attempt %s", number
+                )
+                raise
+            finally:
+                for key in ("generation_ms", "validation_ms", "verification_ms"):
+                    m[key] = round(m.get(key, 0) + record.get(key, 0), 3)
+        return INSUFFICIENT_ANSWER, []
+
+    def query(
+        self,
+        query,
+        progress_callback=None,
+        metrics=None,
+        *,
+        raw_trace=None,
+        use_cache=True,
+    ):
         start = perf_counter()
         key = " ".join(query.split())
         if progress_callback:
@@ -117,12 +286,18 @@ class RAG:
             raise RuntimeError("Restart the application after replacing data or index")
         digest = sha256(key.encode()).digest()
         with self.lock:
-            hit = digest in self.cache
+            hit = use_cache and digest in self.cache
             if hit:
                 result = self.cache[digest]
                 self.cache.move_to_end(digest)
         if not hit:
-            result, stages = self._answer(key, progress_callback)
+            result, stages = self._answer(key, progress_callback, raw_trace)
+        if (
+            not hit
+            and use_cache
+            and stages["outcome"]
+            in ("direct", "accepted", "verified_excerpt", "article_overview")
+        ):
             with self.lock:
                 self.cache[digest] = result
                 while len(self.cache) > self.settings.cache_size:

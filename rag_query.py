@@ -1,10 +1,8 @@
 from src.config import Settings
 from src.data_loader import JsonlDataLoader
-from src.embedding import OllamaEmbedding
 from src.rag import RAG
 
-
-SETTINGS = Settings.from_root()
+SETTINGS = Settings.for_app()
 INDEX_FILE = SETTINGS.index_file
 META_FILE = SETTINGS.metadata_file
 EMBED_MODEL = SETTINGS.embedding_model
@@ -19,7 +17,7 @@ def load_metadata():
 
 
 def get_embedding(text):
-    return OllamaEmbedding(EMBED_MODEL, SETTINGS.ollama_host).embed(text)
+    return _rag.embedder.embed(text)
 
 
 def normalize_query(query):
@@ -35,7 +33,7 @@ def retrieve(query, k=TOP_K):
 
 
 def generate_answer(query, chunks):
-    return _rag.llm.generate_answer(query, chunks)
+    return _rag.compose(query, chunks, {})[0]
 
 
 def rag_query(query, progress_callback=None):
