@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
 import numpy as np
-from ollama import Client
+from .ollama_client import pooled_client
 
 _profile = ContextVar("embedding_profile", default=None)
 
@@ -20,9 +20,9 @@ def profile_embedding(metrics):
 
 
 class OllamaEmbedding:
-    def __init__(self, model: str, host: str):
+    def __init__(self, model: str, host: str, *, client=None):
         self.model = model
-        self.client = Client(host=host, timeout=120)
+        self.client = client if client is not None else pooled_client(host)
 
     def embed(self, text: str):
         start = perf_counter()

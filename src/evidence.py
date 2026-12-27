@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from .retriever import clean
+from .quantities import numbers_supported
 
 
 class Strict(BaseModel):
@@ -136,13 +137,24 @@ def bind(query, draft, chunks, quotes_only=False):
             quotes.append(quote)
             if n not in refs:
                 refs.append(n)
-        digits = lambda s: {int(x) for x in re.findall(r"\d+", s)}
-        if not digits(claim.text) <= digits(" ".join(quotes)):
+        if not numbers_supported(claim.text, quotes):
             raise Reject("unsupported_number")
         statement = " ".join(quotes) if quotes_only else claim.text
         audit.append(dict(statement=statement, evidence=quotes))
         lines.append(statement + " " + " ".join(f"[المصدر {n}]" for n in refs))
     return ("\n".join(lines), list(sources.values())), audit
+
+
+def unique_claims(claims):
+    """Keep the first binding for each statement. Never union unverified citations."""
+    seen = set()
+    result = []
+    for claim in claims:
+        key = normalize(claim.text)
+        if key not in seen:
+            seen.add(key)
+            result.append(claim)
+    return result
 
 
 def signature(draft):

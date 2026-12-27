@@ -44,6 +44,6 @@ if __name__ == "__main__":
         for h in ("localhost", "127.0.0.1")
     }
     report = compare(clients, [q for group, q, _ in cases() if group == "topic"])
-    dest = Path(__file__).with_name("connection_v4.json")
+    dest = Path(__file__).with_name("connection_v5.json")
     dest.write_text(json.dumps(report, indent=2), encoding="utf8")
     print(report["summary"], dest)
