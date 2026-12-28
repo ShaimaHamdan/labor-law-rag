@@ -8,6 +8,7 @@ from .config import Settings
 from .arabic import analyze, incident_answer
 from .article_briefs import article_overview
 from .topic_excerpts import topic_excerpt
+from . import settlement
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
@@ -77,17 +78,18 @@ class RAG:
 
     def prepare_context(self, query, candidates, metrics):
         route = metrics.get("route")
-        if route == "incident":
+        if route in {"incident", "settlement"}:
             return candidates
+        search = analyze(query).search
         chunks = self.planner.prepare(
-            query,
+            search if metrics.get("query_rewritten") else query,
             candidates,
             metrics,
             allow_supplement=route not in {"hybrid", "hybrid_fallback"}
             and self.settings.max_distance is None,
         )
         metrics["pre_rank_articles"] = metrics["context_articles"]
-        ranked = self.retriever.rerank_context(analyze(query).search, chunks, metrics)
+        ranked = self.retriever.rerank_context(search, chunks, metrics)
         metrics["context_articles"] = [x["article_number"] for x in ranked]
         if not ranked:
             metrics["context_chars"] = 0
@@ -155,6 +157,13 @@ class RAG:
         if not chunks:
             m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
             return INSUFFICIENT_ANSWER, []
+        if m.get("route") == "settlement":
+            reply = settlement.answer(query, chunks, self.settings.quotes_only)
+            if reply is None:
+                m["outcome"] = "insufficient_evidence"
+                return INSUFFICIENT_ANSWER, []
+            m["outcome"] = "settlement"
+            return reply
         if m.get("route") in {"dense", "hybrid", "hybrid_fallback"}:
             excerpt = topic_excerpt(
                 query, chunks, m.get("relevance_scores"), self.settings.min_relevance
@@ -310,6 +319,7 @@ class RAG:
                 "verified_excerpt",
                 "article_overview",
                 "topic_excerpt",
+                "settlement",
             )
         ):
             with self.lock:

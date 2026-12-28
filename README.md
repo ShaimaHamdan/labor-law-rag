@@ -18,6 +18,8 @@ For the four topic examples, the app can quote complete paragraphs from the retr
 
 Try `نص المادة 107`, then enter `اشرحها باختصار` in the follow-up field. Use the main search box to start a new topic.
 
+Try `وش حقوقي إذا خلص عقدي؟` or `ايش حقوق العامل عن انتهاء العمل؟`. The app searches separately for final pay, the end-of-service benefit, unused leave and service documents. Each summary links to its source. Choose `لو استقلت؟` to see the resignation provisions and exceptions. A shorter question such as `وش حقوقي؟` prompts you to specify the situation.
+
 > **Research prototype.** The local snapshot includes inactive entries and may miss amendments. Check the [Ministry of Human Resources and Social Development](https://www.hrsd.gov.sa/) and the current official text before relying on an answer. Avoid personal details. This application does not provide legal advice.
 
 ## Retrieval benchmark
@@ -59,6 +61,7 @@ flowchart TD
 ```
 
 - **Retrieval.** The default adaptive route uses Qwen3 embeddings and an exact FAISS Flat L2 index. A context planner selects articles and an optional multilingual cross-encoder reranks them. A separate hybrid mode combines BM25 and dense rankings.
+- **Everyday Arabic.** The search layer normalizes common phrases and keeps the original question for generation and verification. For supported [end-of-service questions](src/settlement.py), BM25 retrieves each topic separately. The app checks the article number and complete text against the reviewed revision and, when installed, scores each match with the cross-encoder. If a required source fails a check, the app withholds the overview. Specific disputes and personal calculations stay on the general path.
 - **Verification.** Qwen3 drafts claims linked to paragraphs. The engine checks references and quantities, reviews support and completeness, and allows one correction. An optional natural language inference model checks each generated claim against its evidence.
 - **Reviewed summaries.** The general comparison of articles 77 and 80 uses [revision-checked wording](src/article_briefs.py). The [web follow-up logic](src/conversation.py) checks the source and clause before displaying either supported incident summary. The interface separates general guidance from the cited text.
 
@@ -101,10 +104,13 @@ V2 uses the existing model bundle. The installer verifies about 490 MB of pinned
 python -m unittest discover -s tests
 python -m evaluation.adversarial
 python -m evaluation.examples
+python -m evaluation.dialect
 python -m evaluation.compare --csv comparison.csv
 ```
 
 With Ollama running, `python -m evaluation.examples` checks the **five examples above** through the local web endpoint. It checks the final response, article IDs, citations and quoted text. It does not start a web server or save the response.
+
+`python -m evaluation.dialect` checks 21 colloquial and formal questions through the same endpoint, including the sources returned for each answer. These are regression checks for supported phrasings. The retrieval benchmark above uses a separate question set.
 
 The comparison command runs both retrieval systems on your machine and exports aggregate metrics. It requires the two Ollama tags above. See the [evaluation guide](docs/evaluation.md) for offline checks, saved reports, generation tests, model revisions and index maintenance.
 

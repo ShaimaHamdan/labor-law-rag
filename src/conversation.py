@@ -8,6 +8,8 @@ import re
 from hashlib import sha256
 
 from .arabic import analyze, incident_evidence, words
+from . import settlement
+from .llm import INSUFFICIENT_ANSWER
 from .retriever import references
 
 # Each reviewed summary is bound to the exact introduction and list item, in
@@ -68,6 +70,15 @@ ROLE_REPLIES = {
     "هو ضربني": "manager",
     "هو اللي ضربني": "manager",
     "ضربني": "manager",
+}
+
+# A failed evidence check is not a finding that the worker has no rights.
+RETRY_HINTS = {
+    "termination": "اذكر سبب انتهاء العقد إن كان معروفًا وحدّد النقطة المطلوبة، مثل موعد التصفية أو طريقة حساب المكافأة.",
+    "leave": "حدّد نوع الإجازة وما تريد معرفته عنها، مثل مدتها أو أجرها أو رصيدها.",
+    "contract": "حدّد نوع العقد والبند الذي تسأل عنه، مثل مدة التجربة أو التجديد.",
+    "wages": "حدّد هل السؤال عن موعد الأجر أو الحسم منه أو حسابه.",
+    "working_time": "حدّد هل تسأل عن عدد ساعات العمل أو وقت الراحة أو أجر الساعات الإضافية.",
 }
 
 
@@ -147,6 +158,15 @@ def answer_turn(ask, question, context=None, *, quotes_only=False):
     actions = bool(ACTION.search(text))
     query = question
     clarified = False
+    if settlement.broad_rights(question):
+        return _result(
+            "تختلف حقوق العامل حسب الحالة. حدّد متى أو في أي ظرف تسأل عنها.",
+            prompt="أي حالة تقصد؟",
+            options=["عند انتهاء العقد", "عند الاستقالة"],
+            context=dict(stage="rights"),
+        )
+    if stage in {"rights", "settlement"}:
+        query = settlement.follow_up(stage, question)
     if text in {"ضرب المدير", "ضرب المدير العام", "ضرب مديري"}:
         return _result(
             "أحتاج إلى تحديد دور كل طرف قبل اختيار المادة.",
@@ -193,6 +213,28 @@ def answer_turn(ask, question, context=None, *, quotes_only=False):
         clarified = True
 
     answer, sources = ask(query)
+    if (
+        not sources
+        and answer == INSUFFICIENT_ANSWER
+        and info.intent in RETRY_HINTS
+        and not references(query)
+    ):
+        return _result(
+            "لم أتمكن من توثيق إجابة من النصوص المتاحة. "
+            "يمكنك إعادة السؤال بلهجتك. " + RETRY_HINTS[info.intent]
+        )
+    parts = settlement.plan(query) if len(sources) > 1 else ()
+    if parts in (settlement.OVERVIEW, settlement.RESIGNED):
+        options = ["متى تنزل مستحقاتي؟", "رصيد الإجازات"]
+        if parts == settlement.OVERVIEW:
+            options.append("لو استقلت؟")
+        return _result(
+            answer,
+            sources,
+            prompt="ما الذي تريد معرفة تفاصيله؟",
+            options=options,
+            context=dict(stage="settlement"),
+        )
     if len(sources) != 1:
         return _result(answer, sources)
     source = sources[0]

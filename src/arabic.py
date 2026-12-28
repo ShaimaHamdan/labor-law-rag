@@ -16,6 +16,19 @@ def words(text):
     return " ".join(re.findall(r"\w+", fold(text)))
 
 
+def question_words(query):
+    """Strip only conversational openings, never conditions or denials."""
+    text = words(query)
+    for prefix in (
+        r"السلام عليكم(?: ورحمه الله(?: وبركاته)?)?|مرحبا|هلا",
+        r"لو سمحت[ي]?|من فضلك|الله يعافيك|ممكن سؤال|بسال|عندي سؤال",
+        r"(?:ابغي|ابغا|ابي|ودي|اريد|حابه?|ممكن) (?:اعرف|اسال عن|استفسر عن)",
+    ):
+        text = re.sub(rf"^(?:{prefix}) ", "", text)
+    text = re.sub(r"^(?:وشو|وشهي|ايشهي|ايش هو|وش هو|وش هي|ايش هي)\b", "وش", text)
+    return re.sub(r"^(?:وشلون|شلون)\b", "كيف", text)
+
+
 @dataclass(frozen=True)
 class Analysis:
     intent: str
@@ -52,7 +65,7 @@ FIGURE = re.compile(
 
 TOPICS = (
     ("leave", r"اجاز|رضاع"),
-    ("termination", r"فسخ|طردوني|فصل|استقال|انهاء|انتهاء|مكافاه نهايه"),
+    ("termination", r"فسخ|طردوني|فصل|استقال|انهاء|انتهاء|نهايه الخدمه|انتهي عقد"),
     ("wages", r"اجر|راتب|رواتب|الاجور"),
     ("discipline", r"جزاء|مخالف|تاديب|انذار"),
     ("working_time", r"دوام|ساعات العمل|راحه"),
@@ -61,12 +74,26 @@ TOPICS = (
 # Only substitute terms for search. Keep the user's original conditions,
 # including negation, for the answer and its independent checks.
 DIALECT = (
-    (r"\b(?:وش|ايش|شلون)\b", "ما"),
+    (r"\b(?:وش|ايش)\b", "ما"),
+    (r"\bعن (?=انتهاء (?:علاقه |عقد )?(?:العمل|الخدمه|العقد)\b)", "عند "),
+    (r"\b(?:خلص|انتهي) (?:عقدي|العقد)\b", "انتهى عقد العمل"),
+    (r"\b(?:يخلص|ينتهي) (?:عقدي|العقد)\b", "ينتهي عقد العمل"),
+    (r"\b(?:خلصت|انتهت) خدمتي\b", "انتهت خدمة العامل"),
+    (r"\bحقوقي\b", "الحقوق"),
+    (r"\bمستحقاتي\b", "المستحقات"),
+    (r"\b(?:ال)?اوفر ?تايم\b", "أجر ساعات العمل الإضافية"),
+    (r"\bعشان ادور (?:علي )?(?:وظيفه|عمل)\b", "للبحث عن عمل"),
+    (r"\b(?:فتره|مده) الاشعار\b", "مهلة الإشعار"),
+    (
+        r"\bكيف (?:تنحسب|يحسبون|احسب) مكافاه نهايه الخدمه\b",
+        "كيف تحسب مكافأة نهاية الخدمة",
+    ),
+    (r"\bبدون (?:راتب|اجر)\b", "دون أجر"),
     (r"\b(?:راتبي|الراتب)\b", "الأجر"),
     (r"\b(?:فصلوني|طردوني)\b", "فصل العامل"),
     (r"\bدوامي\b", "وقت العمل"),
     (r"\b(?:اجازتي)\b", "الإجازة"),
-    (r"\bابغي\b", "أريد"),
+    (r"\b(?:ابغي|ابغا)\b", "أريد"),
 )
 
 
@@ -142,12 +169,13 @@ def analyze(query):
             "worker",
             "resolved",
         )
-    intent = next(
-        (name for name, pattern in TOPICS if re.search(pattern, text)), "general"
-    )
-    rewritten = text
+    rewritten = question_words(query)
     for pattern, replacement in DIALECT:
         rewritten = re.sub(pattern, replacement, rewritten)
+    lookup = text + " " + fold(rewritten)
+    intent = next(
+        (name for name, pattern in TOPICS if re.search(pattern, lookup)), "general"
+    )
     return Analysis(intent, query if rewritten == text else rewritten)
 
 
