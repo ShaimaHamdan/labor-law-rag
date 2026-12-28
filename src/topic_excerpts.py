@@ -30,7 +30,7 @@ _REPEAT_TEXT = ("تحت التجربه", "اكثر من مره", "باتفاق",
 _CERTIFICATE_TEXT = ("شهاده خدمه", "بناء علي طلبه", "دون مقابل")
 
 
-def _requirements(query):
+def requirements(query):
     q = question_words(query)
     q = re.sub(r"^كم (?:يوم |شهر )?(?:ال)?تجربه$", "كم مده التجربه", q)
     if re.fullmatch(_DURATION + r" و ?" + _REPEAT, q):
@@ -64,7 +64,7 @@ def _requirements(query):
 
 def topic_excerpt(query, rows, scores, min_relevance):
     """Require one unambiguous source per part and retain list introductions."""
-    required = _requirements(query)
+    required = requirements(query)
     if not required:
         return None
     sections, sources = [], []

@@ -41,7 +41,15 @@ class OllamaLLM:
         self.client = client if client is not None else pooled_client(host)
         self.max_output_tokens = max_output_tokens
 
-    def _chat(self, prompt, max_output_tokens=None, schema=None, system=None):
+    def _chat(
+        self,
+        prompt,
+        max_output_tokens=None,
+        schema=None,
+        system=None,
+        *,
+        context_size=8192,
+    ):
         response = self.client.chat(
             model=self.model,
             messages=([{"role": "system", "content": system}] if system else [])
@@ -49,7 +57,7 @@ class OllamaLLM:
             format=schema.model_json_schema() if schema else None,
             options={
                 "temperature": 0,
-                **({"num_ctx": 8192} if schema else {}),
+                **({"num_ctx": context_size} if schema else {}),
                 "num_predict": max_output_tokens or self.max_output_tokens,
             },
             **({"think": False} if self.model.lower().startswith("qwen3") else {}),

@@ -8,7 +8,7 @@ import re
 from hashlib import sha256
 
 from .arabic import analyze, incident_evidence, words
-from . import settlement
+from . import separation, settlement
 from .llm import INSUFFICIENT_ANSWER
 from .retriever import references
 
@@ -158,7 +158,21 @@ def answer_turn(ask, question, context=None, *, quotes_only=False):
     actions = bool(ACTION.search(text))
     query = question
     clarified = False
-    if settlement.broad_rights(question):
+    if stage in {"separation", "dismissal"}:
+        query = separation.follow_up(stage, question)
+    pending = (
+        query if isinstance(query, separation.Clarification) else separation.clarify(query)
+    )
+    if pending:
+        if not pending.options:
+            return _result(pending.question)
+        return _result(
+            pending.question,
+            prompt="اختر الأقرب أو وضّح سؤالك دون بيانات شخصية.",
+            options=list(pending.options),
+            context=dict(stage=pending.stage),
+        )
+    if settlement.broad_rights(query):
         return _result(
             "تختلف حقوق العامل حسب الحالة. حدّد متى أو في أي ظرف تسأل عنها.",
             prompt="أي حالة تقصد؟",
@@ -213,6 +227,18 @@ def answer_turn(ask, question, context=None, *, quotes_only=False):
         clarified = True
 
     answer, sources = ask(query)
+    if (
+        sources
+        and sources[0].get("article_number") == "77"
+        and any(s.get("source_type") == "procedure" for s in sources)
+    ):
+        return _result(
+            answer,
+            sources,
+            prompt="إذا كان القرار جزاءً تأديبيًا، راجع مهل التظلّم في المادة 72.",
+            options=["نص المادة 72", "نص المادة 77"],
+            context=dict(stage="article", article="77"),
+        )
     if (
         not sources
         and answer == INSUFFICIENT_ANSWER
