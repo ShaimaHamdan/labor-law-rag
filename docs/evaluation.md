@@ -1,15 +1,17 @@
-# Original retrieval and V7
+# Original retrieval and V2
 
 [Project overview](../README.md) · [Aggregate results](benchmark.csv) · [Topic questions](../evaluation/questions.tsv) · [Comparison code](../evaluation/compare.py)
 
 ## What was compared
+
+V2 is the public name for the system measured in this comparison. The benchmark CSV and report filenames retain the internal build identifier `v7` so the results can be traced to the tested code.
 
 Both systems select articles for an Arabic question. Scoring stops when the selection is ready for the answer stage.
 
 | System | How the articles were selected | Source of the measurements |
 | --- | --- | --- |
 | Original | Normalize the query with a chat model, retrieve 15 FAISS candidates, sort by lexical overlap and distance, then ask the model to select from five. | Archived Windows `baseline.json` from the first evaluation harness. The [baseline implementation](../evaluation/baseline.py) preserves the [original retrieval design](https://github.com/ShaimaHamdan/labor-law-rag/tree/2fe3a6c0ecfb3c411232a7c64f5b04c28527e0a0). |
-| V7 | Resolve numbers directly. For topics, search with Qwen3 embeddings, select the context and rerank the shortlist with a multilingual cross-encoder. | Full Linux CPU run of `adaptive` with local pair models enabled, using the [V7 retrieval code](https://github.com/ShaimaHamdan/labor-law-rag/tree/e2313f10b0871bef1e8c2abffb4466f9b3628319/src). |
+| V2 | Resolve numbers directly. For topics, search with Qwen3 embeddings, select the context and rerank the shortlist with a multilingual cross-encoder. | Full Linux CPU run of `adaptive` with local pair models enabled, using the [V2 retrieval code](https://github.com/ShaimaHamdan/labor-law-rag/tree/e2313f10b0871bef1e8c2abffb4466f9b3628319/src). |
 
 The bundled metadata and FAISS index match across the two revisions. The comparison pairs each question by group and exact text, verifies its reference IDs and recalculates all ranking metrics from the returned IDs. It rejects missing, duplicate or relabeled cases and partial reports. The CSV contains aggregate values only.
 
@@ -22,17 +24,17 @@ The bundled metadata and FAISS index match across the two revisions. The compari
 | Group | System | Hit@1 | All references at 5 | Recall@5 | Precision@5 | MRR@5 | nDCG@5 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Topics | Original | 58/70 | 63/70 | 0.9071 | 0.1971 | 0.8690 | 0.8770 |
-| Topics | V7 | 66/70 | 69/70 | 0.9857 | 0.2143 | 0.9643 | 0.9693 |
+| Topics | V2 | 66/70 | 69/70 | 0.9857 | 0.2143 | 0.9643 | 0.9693 |
 | Numbers | Original | 10/249 | 10/249 | 0.0402 | 0.0080 | 0.0402 | 0.0402 |
-| Numbers | V7 | 249/249 | 249/249 | 1.0000 | 0.2000 | 1.0000 | 1.0000 |
+| Numbers | V2 | 249/249 | 249/249 | 1.0000 | 0.2000 | 1.0000 | 1.0000 |
 
 **Hit@1** counts questions with a reference at rank one. **All references at 5** requires the full label set within five positions. **Recall@5** averages the fraction of references found per question, giving partial credit on multi-article prompts. **Precision@5** always divides by five, so a single correct lookup scores 0.2 even when the system returns only that record. Repeated IDs receive credit once. **MRR@5** rewards the first relevant result and **nDCG@5** rewards earlier positions for all labeled results.
 
-### Where V7 lost a first-place hit
+### Where V2 lost a first-place hit
 
 Ten topic questions gained a top-ranked reference, two lost it and 58 had the same hit status. For full reference coverage at five, seven gained coverage, one lost it and 62 were unchanged.
 
-| Question | Original | V7 | What happened |
+| Question | Original | V2 | What happened |
 | --- | --- | --- | --- |
 | كيف تحسب مكافأة نهاية الخدمة؟ | 84 first | 86, 84, 85 | The expected article 84 remained at rank two. |
 | هل أقدر أشتغل عند جهة ثانية أثناء إجازتي؟ | 118 first | 157, 102 | Article 118 was fourth among the five candidates. Planning retained 102 and 157, so reranking could no longer recover 118. |
@@ -41,14 +43,14 @@ To trace a miss, compare `candidate_articles`, `planned_articles`, `pre_rank_art
 
 ## Observed retrieval latency
 
-| Group | Original p50 | V7 p50 | Original p95 | V7 p95 |
+| Group | Original p50 | V2 p50 | Original p95 | V2 p95 |
 | --- | ---: | ---: | ---: | ---: |
 | Topics | 795.39 ms | 135.42 ms | 2,051.67 ms | 331.47 ms |
 | Numbers | 538.19 ms | 0.0474 ms | 597.63 ms | 0.0734 ms |
 
-These are sequential request timings from **different hosts and warm-up procedures**. The original Windows report includes a first topic request of 101.5 seconds. The Linux V7 run excluded two startup probes (1,238.42 ms cold and 152.22 ms warm), then made 70 topic embedding calls with zero cache hits. Article lookups use an in-memory map. The figures exclude web rendering and final answer generation. They cannot isolate a software speedup or predict concurrent throughput.
+These are sequential request timings from **different hosts and warm-up procedures**. The original Windows report includes a first topic request of 101.5 seconds. The Linux V2 run excluded two startup probes (1,238.42 ms cold and 152.22 ms warm), then made 70 topic embedding calls with zero cache hits. Article lookups use an in-memory map. The figures exclude web rendering and final answer generation. They cannot isolate a software speedup or predict concurrent throughput.
 
-The V7 run used Python 3.12.16, Ollama 0.40.26, `qwen3-embedding:0.6b` (digest prefix `ac6da0dfba84`), FAISS CPU 1.16.1 and ONNX Runtime 1.32.0. The cross-encoder scored topic relevance. The entailment model is used during answer checks and did not score retrieval quality.
+The V2 run used Python 3.12.16, Ollama 0.40.26, `qwen3-embedding:0.6b` (digest prefix `ac6da0dfba84`), FAISS CPU 1.16.1 and ONNX Runtime 1.32.0. The cross-encoder scored topic relevance. The entailment model is used during answer checks and did not score retrieval quality.
 
 ## Run the comparison locally
 
@@ -58,11 +60,11 @@ Complete the [full setup](../README.md#run-locally) first. With both Ollama mode
 python -m evaluation.compare --csv comparison.csv
 ```
 
-This runs the preserved original retriever and the V7 adaptive route in sequence. The harness times two startup probes separately for each route and clears the embedding cache before the scored questions. The original route uses `qwen3:8b` for normalization and selection. Check for `V7 local pair models: True` to match the V7 setup. Keep the same model tags, CPU/GPU configuration and idle load across runs. Repeat and record model residency before making latency claims.
+This runs the preserved original retriever and the V2 adaptive route in sequence. The harness times two startup probes separately for each route and clears the embedding cache before the scored questions. The original route uses `qwen3:8b` for normalization and selection. Check for `V7 local pair models: True` to match the V2 setup. Keep the same model tags, CPU/GPU configuration and idle load across runs. Repeat and record model residency before making latency claims.
 
 The command writes `evaluation/baseline_v7.json` and `evaluation/adaptive_v7.json`. The suffix identifies the harness version. Repeating a run replaces its output files. Copy them elsewhere before rerunning if you need to keep a history.
 
-If you have an archived original report, run only the V7 side with
+If you have an archived original report, run only the V2 side with
 
 ```cmd
 python -m evaluation.compare --baseline evaluation/baseline.json --csv comparison.csv

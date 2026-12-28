@@ -20,9 +20,9 @@ Use the main search box for a new question. In a follow-up, try `خارج الد
 
 ## Retrieval benchmark
 
-On the same **70 Arabic topic questions**, V7 ranked a reference article first for **66 questions**, up from **58** with the original retriever. A separate set of **249 lookups** checks whether a request for a specific article returns that record.
+On the same **70 Arabic topic questions**, V2 ranked a reference article first for **66 questions**, up from **58** with the original retriever. A separate set of **249 lookups** checks whether a request for a specific article returns that record.
 
-| Test | Metric | Original | V7 |
+| Test | Metric | Original | V2 |
 | --- | --- | ---: | ---: |
 | Topic questions | Hit@1 | 58/70 (82.86%) | **66/70 (94.29%)** |
 | Topic questions | Mean Recall@5 | 90.71% | **98.57%** |
@@ -31,11 +31,11 @@ On the same **70 Arabic topic questions**, V7 ranked a reference article first f
 | Topic questions | nDCG@5 | 0.8770 | **0.9693** |
 | Article numbers | Hit@1 | 10/249 (4.02%) | **249/249 (100%)** |
 
-V7 gained ten first-place hits and lost two. In one loss, the search found the expected article at rank four, but context selection discarded it before reranking. [See both regressions and the timing data](docs/evaluation.md#where-v7-lost-a-first-place-hit).
+V2 gained ten first-place hits and lost two. In one loss, the search found the expected article at rank four, but context selection discarded it before reranking. [See both regressions and the timing data](docs/evaluation.md#where-v2-lost-a-first-place-hit).
 
-The comparison ends **before answer generation**. Topic labels are provisional. Number prompts come from the lookup map itself, so the 100% result measures routing consistency. The original report came from Windows and the V7 run used Linux with separate warm-up calls. Run both on one host before estimating a speedup.
+The comparison ends **before answer generation**. Topic labels are provisional. Number prompts come from the lookup map itself, so the 100% result measures routing consistency. The original report came from Windows and the V2 run used Linux with separate warm-up calls. Run both on one host before estimating a speedup.
 
-## How V7 selects evidence
+## How V2 selects evidence
 
 ```mermaid
 flowchart TD
@@ -89,7 +89,7 @@ python app/app.py
 
 Open [http://127.0.0.1:5000](http://127.0.0.1:5000). Ollama uses `127.0.0.1:11434` by default. Skip the pulls if `ollama list` already shows both tags.
 
-V7 reuses the V6 model bundle. The installer verifies about 490 MB of pinned ONNX and tokenizer files in `.models/v6/`. For a lightweight setup, install `requirements.txt` and skip `src.local_models`. That omits neural reranking and entailment checks. To test an article lookup without starting Ollama, run `python rag_query.py "نص المادة ٨٠"`.
+V2 uses the existing model bundle. The installer verifies about 490 MB of pinned ONNX and tokenizer files in `.models/v6/`. For a lightweight setup, install `requirements.txt` and skip `src.local_models`. That omits neural reranking and entailment checks. To test an article lookup without starting Ollama, run `python rag_query.py "نص المادة ٨٠"`.
 
 ## Test and reproduce
 
