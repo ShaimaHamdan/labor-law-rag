@@ -14,6 +14,7 @@ from .arabic import analyze, question_words, words
 from .context import is_comparison, intent
 from .evidence import Strict, Reject, parse
 from .retriever import REF, references, timed
+from .separation import COMPENSATION
 from .topic_excerpts import requirements
 
 
@@ -129,6 +130,8 @@ def route(query, llm, metrics):
         except (Reject, ResponseError, httpx.HTTPError, ConnectionError, TimeoutError):
             # A model outage must not turn an unrelated phrase into a legal case.
             metrics["planner"] = "fallback"
+            if q == question_words(COMPENSATION):
+                return Route((), "77")
             if not procedure:
                 return None
             plan = SearchPlan(topic="general", request="steps", searches=[q])

@@ -22,6 +22,8 @@ Try `وش حقوقي إذا خلص عقدي؟` or `ايش حقوق العامل 
 
 ### Dismissal and filing a claim
 
+Try `انفصلت` on its own. The app asks whether this concerns employment and how the job ended before searching or citing any article. Choose `فصلني صاحب العمل` to ask about final dues, compensation or how to object. You can also type a new question or an explicit article reference in the follow-up field.
+
 Try `اذا فصلت تعسفي ايش الاجراء المناسب على المادة 77` and then `فصلوني تعسفي وش أسوي؟`. The answer explains compensation conditionally and shows filing steps separately. It cannot establish unlawful dismissal from the question alone. For a disciplinary decision, use the article 72 option to check the separate objection deadlines.
 
 | Request | How the app finds evidence |

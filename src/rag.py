@@ -8,7 +8,7 @@ from .config import Settings
 from .arabic import analyze, incident_answer
 from .article_briefs import article_overview
 from .topic_excerpts import topic_excerpt
-from . import settlement, query_plan, planned_retrieval, procedures
+from . import separation, settlement, query_plan, planned_retrieval, procedures
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
@@ -97,6 +97,8 @@ class RAG:
 
     def _answer(self, query, progress_callback, raw_trace):
         m = {}
+        if pending := separation.clarify(query):
+            return pending.answer(m), m
         if self.settings.retrieval_mode in {"adaptive", "hybrid"}:
             plan = query_plan.route(query, self.llm, m)
             if plan:
@@ -164,6 +166,9 @@ class RAG:
                 record["verification_retry"] = "invalid_verdict"
 
     def compose(self, query, chunks, m, raw_trace=None):
+        # The public generate_answer helper can be given preselected articles.
+        if pending := separation.clarify(query):
+            return pending.answer(m)
         m["reviewer"] = self.reviewer.model
         m["independent_review"] = self.review_digest is not None
         m["attempts"] = []
