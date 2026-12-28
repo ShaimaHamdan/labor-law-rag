@@ -8,13 +8,13 @@ Ask a question in Arabic, inspect the cited paragraphs and open the original min
 
 | Question | What to inspect |
 | --- | --- |
-| نص المادة ٨٠ | The full record, retrieved by number without a model call. |
-| ايش هي مبررات مادة 80 و ايش الفرق عن المادة 77 | The list of grounds and the comparison, with a source for each article. |
-| كم مدة الإجازة السنوية؟ | The articles selected for a question without an article number. |
-| ضربت المدير العام ايش اعمل؟ | The actor, the connection to work and the distinction between a cited provision and general guidance. |
-| المدير العام ضربني | How switching the roles changes the evidence the app looks for. |
+| نص المادة 107 | Open the full text of the overtime article and follow its link to the ministry website. |
+| ما مدة التجربة وهل يجوز تكرارها؟ | Check which source covers the length of probation and which covers a second probation period. |
+| هل أقدر آخذ إجازة بدون أجر؟ | See how the app matches a question in everyday Arabic to the provision on unpaid leave. |
+| هل يحق لي التغيب للبحث عن وظيفة خلال فترة الإشعار؟ | Look for the conditions attached to time off for job hunting during the notice period. |
+| كيف أطلب شهادة خدمة بعد نهاية العقد؟ | Check what information the cited article says a service certificate should include. |
 
-Use the main search box for a new question. In a follow-up, try `خارج الدوام` and then `نعم، بسبب العمل`. For a single source, try `اعرض نص المادة`. The app asks for clarification or withholds an answer when it cannot establish enough support.
+Try `نص المادة 107`, then enter `اشرحها باختصار` in the follow-up field. Use the main search box to start a new topic.
 
 > **Research prototype.** The local snapshot includes inactive entries and may miss amendments. Check the [Ministry of Human Resources and Social Development](https://www.hrsd.gov.sa/) and the current official text before relying on an answer. Avoid personal details. This application does not provide legal advice.
 
