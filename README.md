@@ -20,6 +20,19 @@ Try `نص المادة 107`, then enter `اشرحها باختصار` in the fol
 
 Try `وش حقوقي إذا خلص عقدي؟` or `ايش حقوق العامل عن انتهاء العمل؟`. The app searches separately for final pay, the end-of-service benefit, unused leave and service documents. Each summary links to its source. Choose `لو استقلت؟` to see the resignation provisions and exceptions. A shorter question such as `وش حقوقي؟` prompts you to specify the situation.
 
+### Dismissal and filing a claim
+
+Try `اذا فصلت تعسفي ايش الاجراء المناسب على المادة 77` and then `فصلوني تعسفي وش أسوي؟`. The answer explains compensation conditionally and shows filing steps separately. It cannot establish unlawful dismissal from the question alone. For a disciplinary decision, use the article 72 option to check the separate objection deadlines.
+
+| Request | How the app finds evidence |
+| --- | --- |
+| `نص المادة ٧٧` | Direct lookup without a model call. |
+| `كم تعويض الفصل التعسفي حسب المادة 77؟` | Check the cited article against its reviewed revision. |
+| `فصلوني تعسفي وش أسوي؟` | Search the law using both FAISS and BM25, then search each stage of the official service guides. |
+| `كيف أرفع دعوى عمالية؟` | Search the service guides without assuming a dismissal. |
+
+The [local procedure summaries](src/procedures.json) are paraphrases of the [Ministry of Human Resources and Social Development settlement service](https://www.hrsd.gov.sa/ministry-services/services/269970) and the [Ministry of Justice Najiz filing guide](https://www.moj.gov.sa/sites/knowledgebase/Documents02/CRM_CCTS_e1b27558-f62b-4e9a-9927-710370aca03e.pdf). Each includes the source URL and review date. Check the current instructions at those links. The app makes no live requests to either ministry. No FAISS rebuild is needed.
+
 > **Research prototype.** The local snapshot includes inactive entries and may miss amendments. Check the [Ministry of Human Resources and Social Development](https://www.hrsd.gov.sa/) and the current official text before relying on an answer. Avoid personal details. This application does not provide legal advice.
 
 ## Retrieval benchmark
@@ -39,14 +52,19 @@ V2 gained ten first-place hits and lost two. In one loss, the search found the e
 
 The comparison ends **before answer generation**. Topic labels are provisional. Number prompts come from the lookup map itself, so the 100% result measures routing consistency. The original report came from Windows and the V2 run used Linux with separate warm-up calls. Run both on one host before estimating a speedup.
 
-## How V2 selects evidence
+## How the app selects evidence
 
 ```mermaid
 flowchart TD
     Q[Arabic question] --> R{Request type}
     R -->|Article text| N[Look up the article number]
     R -->|Supported incident| I[Check roles and matching clauses]
-    R -->|General topic| D[Embed the question and search FAISS]
+    R -->|Simple topic| D[Embed the question and search FAISS]
+    R -->|Complex or colloquial request| L[Plan up to three searches locally]
+    L -->|Dispute| S[Check the statute and requested service steps separately]
+    S --> A
+    L -->|Other topics| H[Combine and rerank each hybrid search]
+    H --> G
     R -->|Explicit comparison| C[Retrieve the requested articles]
     D --> P[Select context and rerank]
     P --> M{Clear match for every part of a supported topic?}
@@ -60,7 +78,9 @@ flowchart TD
     G --> A[Show supported claims or abstain]
 ```
 
-- **Retrieval.** The default adaptive route uses Qwen3 embeddings and an exact FAISS Flat L2 index. A context planner selects articles and an optional multilingual cross-encoder reranks them. A separate hybrid mode combines BM25 and dense rankings.
+- **Planning.** In adaptive and hybrid answer modes, [the planner](src/query_plan.py) asks local Qwen3 for the topic, request and up to three Arabic search phrases on selected complex requests. It rejects invented article numbers. The original question controls verification. A valid lookup or a supported short question can skip planning. Planning adds a model call on a cache miss.
+- **Retrieval.** The standard route uses Qwen3 embeddings and an exact FAISS Flat L2 index. [Planned searches](src/planned_retrieval.py) combine dense and BM25 results, rerank each shortlist when the optional cross-encoder is installed, and reserve space for different parts of the question. In a supported dispute, an explicit number pins the statutory source while the procedural search runs independently. A failed planner can fall back to a narrow local route for clear procedural requests.
+- **Source integrity.** The dispute route checks complete article revisions and the contents and URLs of the local guides. A missing or changed guide withholds the procedural section. Recheck the official source before updating the corresponding revision in [procedures.py](src/procedures.py). Quote-only mode omits the paraphrased guides.
 - **Everyday Arabic.** The search layer normalizes common phrases and keeps the original question for generation and verification. For supported [end-of-service questions](src/settlement.py), BM25 retrieves each topic separately. The app checks the article number and complete text against the reviewed revision and, when installed, scores each match with the cross-encoder. If a required source fails a check, the app withholds the overview. Specific disputes and personal calculations stay on the general path.
 - **Verification.** Qwen3 drafts claims linked to paragraphs. The engine checks references and quantities, reviews support and completeness, and allows one correction. An optional natural language inference model checks each generated claim against its evidence.
 - **Reviewed summaries.** The general comparison of articles 77 and 80 uses [revision-checked wording](src/article_briefs.py). The [web follow-up logic](src/conversation.py) checks the source and clause before displaying either supported incident summary. The interface separates general guidance from the cited text.
@@ -105,12 +125,15 @@ python -m unittest discover -s tests
 python -m evaluation.adversarial
 python -m evaluation.examples
 python -m evaluation.dialect
+python -m evaluation.disputes
 python -m evaluation.compare --csv comparison.csv
 ```
 
 With Ollama running, `python -m evaluation.examples` checks the **five examples above** through the local web endpoint. It checks the final response, article IDs, citations and quoted text. It does not start a web server or save the response.
 
 `python -m evaluation.dialect` checks 21 colloquial and formal questions through the same endpoint, including the sources returned for each answer. These are regression checks for supported phrasings. The retrieval benchmark above uses a separate question set.
+
+`python -m evaluation.disputes` requires both Ollama models. It sends four questions through Flask with the answer cache disabled and checks the planner, retrieval route, citations, source URLs and evidence. A fallback answer does not count as a successful model run. The V2 table above predates this planner and measures retrieval only.
 
 The comparison command runs both retrieval systems on your machine and exports aggregate metrics. It requires the two Ollama tags above. See the [evaluation guide](docs/evaluation.md) for offline checks, saved reports, generation tests, model revisions and index maintenance.
 

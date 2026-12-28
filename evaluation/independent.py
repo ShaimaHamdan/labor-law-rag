@@ -11,6 +11,7 @@ from src.evidence import Strict, parse, Reject
 from src.llm import OllamaLLM
 from src.data_loader import load_jsonl
 from src.retriever import TITLES
+from src.procedures import load_guides
 
 
 class Review(Strict):
@@ -113,6 +114,7 @@ if __name__ == "__main__":
         TITLES[row["sequence"].strip(" :")]: row["text"]
         for row in load_jsonl(settings.metadata_file)
     }
+    corpus.update({key: value["text"] for key, value in load_guides().items()})
     source = json.loads(args.report.read_text(encoding="utf8"))
     if source.get("mode") != "answers" or source.get("version") not in (3, 4, 5, 6, 7):
         parser.error("Use a V3 through V7 answers report")

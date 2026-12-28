@@ -8,7 +8,7 @@ from .config import Settings
 from .arabic import analyze, incident_answer
 from .article_briefs import article_overview
 from .topic_excerpts import topic_excerpt
-from . import settlement
+from . import settlement, query_plan, planned_retrieval, procedures
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
@@ -97,6 +97,26 @@ class RAG:
 
     def _answer(self, query, progress_callback, raw_trace):
         m = {}
+        if self.settings.retrieval_mode in {"adaptive", "hybrid"}:
+            plan = query_plan.route(query, self.llm, m)
+            if plan:
+                if progress_callback:
+                    progress_callback(35)
+                with timed(m, "retrieval_ms"):
+                    if plan.clarify or plan.article or plan.procedures:
+                        result = planned_retrieval.dispute_answer(
+                            self.retriever, query, plan, m, self.settings.quotes_only
+                        )
+                        return result, m
+                    chunks = planned_retrieval.general_context(
+                        self.retriever, query, plan, m, self.settings.top_k
+                    )
+                m.update(
+                    route="planned", retrieved=[row["article_number"] for row in chunks]
+                )
+                if progress_callback:
+                    progress_callback(75)
+                return self.compose(query, chunks, m, raw_trace), m
         with timed(m, "retrieval_ms"):
             chunks = self.retriever.retrieve(
                 query,
@@ -301,7 +321,13 @@ class RAG:
             progress_callback(10)
         if self.signature() != self.version:
             raise RuntimeError("Restart the application after replacing data or index")
-        digest = sha256(key.encode()).digest()
+        # Changing the service summaries must invalidate prior answers without
+        # disabling ordinary article lookups if the guide file goes missing.
+        try:
+            revision = procedures.FILE.stat().st_mtime_ns
+        except OSError:
+            revision = None
+        digest = (sha256(key.encode()).digest(), revision)
         with self.lock:
             hit = use_cache and digest in self.cache
             if hit:
@@ -320,6 +346,7 @@ class RAG:
                 "article_overview",
                 "topic_excerpt",
                 "settlement",
+                "verified_dispute",
             )
         ):
             with self.lock:

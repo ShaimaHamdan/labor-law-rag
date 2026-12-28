@@ -214,6 +214,18 @@ def answer_turn(ask, question, context=None, *, quotes_only=False):
 
     answer, sources = ask(query)
     if (
+        sources
+        and sources[0].get("article_number") == "77"
+        and any(s.get("source_type") == "procedure" for s in sources)
+    ):
+        return _result(
+            answer,
+            sources,
+            prompt="إذا كان القرار جزاءً تأديبيًا، راجع مهل التظلّم في المادة 72.",
+            options=["نص المادة 72", "نص المادة 77"],
+            context=dict(stage="article", article="77"),
+        )
+    if (
         not sources
         and answer == INSUFFICIENT_ANSWER
         and info.intent in RETRY_HINTS
