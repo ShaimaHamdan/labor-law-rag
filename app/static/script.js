@@ -25,16 +25,23 @@ function renderSources(sources, answer) {
         const card = element("article", "", "source");
         const title = element("div", "", "source-title");
         const clause = source.clause_number ? "، الفقرة " + source.clause_number : "";
-        const label = source.article_number ? "المادة " + source.article_number : source.article;
+        const guide = source.source_type === "procedure";
+        const label = guide ? source.source + " — " + source.sequence
+                            : (source.article_number ? "المادة " + source.article_number : source.article);
         title.append(element("strong", "[المصدر " + source.citation + "] " + label + clause));
-        if (/^https:\/\/(www\.)?hrsd\.gov\.sa\//i.test(source.source_url)) {
-            const link = element("a", "النص الرسمي ↗");
+        if (/^https:\/\/(www\.)?(hrsd|moj)\.gov\.sa\//i.test(source.source_url)) {
+            const link = element("a", guide ? "دليل الخدمة الرسمي ↗" : "النص الرسمي ↗");
             link.href = source.source_url;
             link.target = "_blank";
             link.rel = "noopener noreferrer";
             title.append(link);
         }
         card.append(title);
+        if (guide) {
+            card.append(element("p", "ملخص محلي لدليل الخدمة، روجع بتاريخ " + source.reviewed, "notice"));
+            list.append(card);
+            continue;
+        }
         const group = "article-" + source.citation;
         // A whole-article citation needs only the full-text disclosure.
         const excerpt = source.evidence?.join("\n");

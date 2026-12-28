@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from rank_bm25 import BM25Okapi
 from .embedding import profile_embedding
 from .arabic import analyze, fold, incident_evidence
+from . import settlement
 
 TITLES = json.loads(
     Path(__file__).with_name("article_numbers.json").read_text(encoding="utf8")
@@ -116,15 +117,16 @@ class Retriever:
             if scores[i] > 0 and not self.rows[i]["repealed"]
         ][: self.candidate_k]
 
-    def rerank_context(self, query, rows, m):
+    def rerank_context(self, query, rows, m, *, subqueries=None):
         """Score the final shortlist, after any adaptive lexical supplement."""
         if not rows or self.cross_encoder is None or m["route"] == "number":
             return rows
         from .context import context_text
 
         with timed(m, "cross_encoder_ms"):
+            prompts = subqueries if subqueries is not None else [query] * len(rows)
             scores = self.cross_encoder.predict(
-                [(query, context_text(row)) for row in rows]
+                [(q, context_text(row)) for q, row in zip(prompts, rows, strict=True)]
             )
         if len(scores) != len(rows) or not all(0 <= v <= 1 for v in scores):
             raise ValueError("Invalid cross-encoder scores")
@@ -132,6 +134,12 @@ class Retriever:
         m["relevance_scores"] = {
             row["article_number"]: float(score) for score, row in ranked
         }
+        if subqueries is not None:
+            # Each score refers to a different question. Preserve the plan order.
+            if min(scores) < self.min_relevance:
+                m["low_confidence"] = "relevance"
+                return []
+            return rows
         if ranked[0][0] < self.min_relevance:
             m["low_confidence"] = "relevance"
             return []
@@ -172,6 +180,26 @@ class Retriever:
             return []
         return matched
 
+    def _settlement(self, query, parts, m, k):
+        """Search each facet independently so a single rare word cannot prune it."""
+        m.update(route="settlement", intent="list" if len(parts) > 1 else "focused")
+        if len(parts) > k:
+            m["low_confidence"] = "incomplete_context"
+            return []
+        rows = []
+        with timed(m, "bm25_ms"):
+            for part in parts:
+                matches = [
+                    self.rows[i]
+                    for i in self.lexical(part.search)
+                    if part.matches(self.rows[i])
+                ]
+                if len(matches) != 1:
+                    m["low_confidence"] = "missing_or_ambiguous_provision"
+                    return []
+                rows.append(matches[0].copy())
+        return self.rerank_context(query, rows, m, subqueries=[p.search for p in parts])
+
     def retrieve(self, query, k, progress_callback=None, metrics=None, mode="adaptive"):
         m = {} if metrics is None else metrics
         refs = references(query)
@@ -185,6 +213,10 @@ class Retriever:
             if len(refs) > k or any(n not in self.lookup for n in refs):
                 return []
             return [self.rows[self.lookup[n]].copy() for n in refs]
+        if mode in ("adaptive", "hybrid") and self.max_distance is None:
+            parts = settlement.plan(query)
+            if parts:
+                return self._settlement(query, parts, m, k)
         m["route"] = mode
         q = info.search if m["query_rewritten"] else query
         with timed(m, "bm25_ms"):

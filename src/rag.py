@@ -7,6 +7,8 @@ from time import perf_counter
 from .config import Settings
 from .arabic import analyze, incident_answer
 from .article_briefs import article_overview
+from .topic_excerpts import topic_excerpt
+from . import separation, settlement, query_plan, planned_retrieval, procedures
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
@@ -76,17 +78,18 @@ class RAG:
 
     def prepare_context(self, query, candidates, metrics):
         route = metrics.get("route")
-        if route == "incident":
+        if route in {"incident", "settlement"}:
             return candidates
+        search = analyze(query).search
         chunks = self.planner.prepare(
-            query,
+            search if metrics.get("query_rewritten") else query,
             candidates,
             metrics,
             allow_supplement=route not in {"hybrid", "hybrid_fallback"}
             and self.settings.max_distance is None,
         )
         metrics["pre_rank_articles"] = metrics["context_articles"]
-        ranked = self.retriever.rerank_context(analyze(query).search, chunks, metrics)
+        ranked = self.retriever.rerank_context(search, chunks, metrics)
         metrics["context_articles"] = [x["article_number"] for x in ranked]
         if not ranked:
             metrics["context_chars"] = 0
@@ -94,6 +97,28 @@ class RAG:
 
     def _answer(self, query, progress_callback, raw_trace):
         m = {}
+        if pending := separation.clarify(query):
+            return pending.answer(m), m
+        if self.settings.retrieval_mode in {"adaptive", "hybrid"}:
+            plan = query_plan.route(query, self.llm, m)
+            if plan:
+                if progress_callback:
+                    progress_callback(35)
+                with timed(m, "retrieval_ms"):
+                    if plan.clarify or plan.article or plan.procedures:
+                        result = planned_retrieval.dispute_answer(
+                            self.retriever, query, plan, m, self.settings.quotes_only
+                        )
+                        return result, m
+                    chunks = planned_retrieval.general_context(
+                        self.retriever, query, plan, m, self.settings.top_k
+                    )
+                m.update(
+                    route="planned", retrieved=[row["article_number"] for row in chunks]
+                )
+                if progress_callback:
+                    progress_callback(75)
+                return self.compose(query, chunks, m, raw_trace), m
         with timed(m, "retrieval_ms"):
             chunks = self.retriever.retrieve(
                 query,
@@ -111,7 +136,7 @@ class RAG:
                 m["route"] == "number"
                 and re.fullmatch(
                     r"(?:اعرض|أعرض|هات|نص|أعطني|اعطني|\s|المادة|المادتين|المادتان|و|،|,|رقم|[()\d؟]|مكرر)+",
-                    query,
+                    query.rstrip(".؟?"),
                 )
             )
         ):
@@ -141,6 +166,9 @@ class RAG:
                 record["verification_retry"] = "invalid_verdict"
 
     def compose(self, query, chunks, m, raw_trace=None):
+        # The public generate_answer helper can be given preselected articles.
+        if pending := separation.clarify(query):
+            return pending.answer(m)
         m["reviewer"] = self.reviewer.model
         m["independent_review"] = self.review_digest is not None
         m["attempts"] = []
@@ -154,6 +182,20 @@ class RAG:
         if not chunks:
             m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
             return INSUFFICIENT_ANSWER, []
+        if m.get("route") == "settlement":
+            reply = settlement.answer(query, chunks, self.settings.quotes_only)
+            if reply is None:
+                m["outcome"] = "insufficient_evidence"
+                return INSUFFICIENT_ANSWER, []
+            m["outcome"] = "settlement"
+            return reply
+        if m.get("route") in {"dense", "hybrid", "hybrid_fallback"}:
+            excerpt = topic_excerpt(
+                query, chunks, m.get("relevance_scores"), self.settings.min_relevance
+            )
+            if excerpt is not None:
+                m["outcome"] = "topic_excerpt"
+                return excerpt
         if m.get("route") == "number" and not self.settings.quotes_only:
             overview = article_overview(query, chunks)
             if overview is not None:
@@ -284,7 +326,13 @@ class RAG:
             progress_callback(10)
         if self.signature() != self.version:
             raise RuntimeError("Restart the application after replacing data or index")
-        digest = sha256(key.encode()).digest()
+        # Changing the service summaries must invalidate prior answers without
+        # disabling ordinary article lookups if the guide file goes missing.
+        try:
+            revision = procedures.FILE.stat().st_mtime_ns
+        except OSError:
+            revision = None
+        digest = (sha256(key.encode()).digest(), revision)
         with self.lock:
             hit = use_cache and digest in self.cache
             if hit:
@@ -296,7 +344,15 @@ class RAG:
             not hit
             and use_cache
             and stages["outcome"]
-            in ("direct", "accepted", "verified_excerpt", "article_overview")
+            in (
+                "direct",
+                "accepted",
+                "verified_excerpt",
+                "article_overview",
+                "topic_excerpt",
+                "settlement",
+                "verified_dispute",
+            )
         ):
             with self.lock:
                 self.cache[digest] = result

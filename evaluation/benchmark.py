@@ -9,6 +9,7 @@ from time import perf_counter
 import numpy as np
 from src.rag import RAG
 from src.retriever import TITLES
+from src.planned_retrieval import source_id
 from src.ollama_client import pooled_client
 from src.data_loader import JsonlDataLoader
 from .baseline import Retriever as Original
@@ -64,7 +65,14 @@ def run_case(engine, mode, case, original=None, save_raw=False):
         if mode == "adaptive":
             rows = engine.prepare_context(q, rows, metrics)
     ms = (perf_counter() - start) * 1000
-    ids = [TITLES[x["sequence"].strip(" :")] for x in rows]
+    ids = [
+        (
+            source_id(x)
+            if x.get("source_type") == "procedure"
+            else TITLES[x["sequence"].strip(" :")]
+        )
+        for x in rows
+    ]
     row = dict(
         group=group, question=q, gold=gold, found=ids, ms=round(ms, 5), stages=metrics
     )
@@ -79,7 +87,7 @@ def run_case(engine, mode, case, original=None, save_raw=False):
             row["retrieval"] = score(gold, metrics["retrieved"])
         row["evidence"] = [
             {
-                "article": x["article_number"],
+                "article": source_id(x),
                 "citation": x["citation"],
                 "paragraphs": x.get("evidence", [x["text"]]),
             }
