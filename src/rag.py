@@ -7,6 +7,7 @@ from time import perf_counter
 from .config import Settings
 from .arabic import analyze, incident_answer
 from .article_briefs import article_overview
+from .topic_excerpts import topic_excerpt
 from .pair_models import load_model
 from .ollama_client import check_models, pooled_client
 from .data_loader import JsonlDataLoader
@@ -111,7 +112,7 @@ class RAG:
                 m["route"] == "number"
                 and re.fullmatch(
                     r"(?:اعرض|أعرض|هات|نص|أعطني|اعطني|\s|المادة|المادتين|المادتان|و|،|,|رقم|[()\d؟]|مكرر)+",
-                    query,
+                    query.rstrip(".؟?"),
                 )
             )
         ):
@@ -154,6 +155,13 @@ class RAG:
         if not chunks:
             m["outcome"] = "low_confidence" if "low_confidence" in m else "no_results"
             return INSUFFICIENT_ANSWER, []
+        if m.get("route") in {"dense", "hybrid", "hybrid_fallback"}:
+            excerpt = topic_excerpt(
+                query, chunks, m.get("relevance_scores"), self.settings.min_relevance
+            )
+            if excerpt is not None:
+                m["outcome"] = "topic_excerpt"
+                return excerpt
         if m.get("route") == "number" and not self.settings.quotes_only:
             overview = article_overview(query, chunks)
             if overview is not None:
@@ -296,7 +304,13 @@ class RAG:
             not hit
             and use_cache
             and stages["outcome"]
-            in ("direct", "accepted", "verified_excerpt", "article_overview")
+            in (
+                "direct",
+                "accepted",
+                "verified_excerpt",
+                "article_overview",
+                "topic_excerpt",
+            )
         ):
             with self.lock:
                 self.cache[digest] = result

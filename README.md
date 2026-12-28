@@ -14,6 +14,8 @@ Ask a question in Arabic, inspect the cited paragraphs and open the original min
 | هل يحق لي التغيب للبحث عن وظيفة خلال فترة الإشعار؟ | Look for the conditions attached to time off for job hunting during the notice period. |
 | كيف أطلب شهادة خدمة بعد نهاية العقد؟ | Check what information the cited article says a service certificate should include. |
 
+For the four topic examples, the app can quote complete paragraphs from the retrieved articles when each part of the question has a clear match. This preserves conditions and exceptions in the source. Questions with extra facts or ambiguous matches go through generation and review, which may withhold an answer.
+
 Try `نص المادة 107`, then enter `اشرحها باختصار` in the follow-up field. Use the main search box to start a new topic.
 
 > **Research prototype.** The local snapshot includes inactive entries and may miss amendments. Check the [Ministry of Human Resources and Social Development](https://www.hrsd.gov.sa/) and the current official text before relying on an answer. Avoid personal details. This application does not provide legal advice.
@@ -45,7 +47,9 @@ flowchart TD
     R -->|General topic| D[Embed the question and search FAISS]
     R -->|Explicit comparison| C[Retrieve the requested articles]
     D --> P[Select context and rerank]
-    P --> G[Draft and check cited claims]
+    P --> M{Clear match for every part of a supported topic?}
+    M -->|Yes| X[Quote the matching paragraphs with citations]
+    M -->|No| G[Draft and check cited claims]
     C --> B{Reviewed summary matches the revision?}
     B -->|No| G
     B -->|Yes| S[Show the summary with sources]
@@ -96,10 +100,13 @@ V2 uses the existing model bundle. The installer verifies about 490 MB of pinned
 ```cmd
 python -m unittest discover -s tests
 python -m evaluation.adversarial
+python -m evaluation.examples
 python -m evaluation.compare --csv comparison.csv
 ```
 
-The release passed **116 tests** and **48/48 adversarial cases** with the local models installed. The comparison command runs both retrieval systems on your machine and exports aggregate metrics. It requires the two Ollama tags above. See the [evaluation guide](docs/evaluation.md) for offline checks, saved reports, generation tests, model revisions and index maintenance.
+With Ollama running, `python -m evaluation.examples` checks the **five examples above** through the local web endpoint. It checks the final response, article IDs, citations and quoted text. It does not start a web server or save the response.
+
+The comparison command runs both retrieval systems on your machine and exports aggregate metrics. It requires the two Ollama tags above. See the [evaluation guide](docs/evaluation.md) for offline checks, saved reports, generation tests, model revisions and index maintenance.
 
 ## Author
 
